@@ -33,6 +33,7 @@ pub fn run() {
             commands::publish_history_list,
             commands::publish_history_set_pinned,
             commands::publish_history_clear,
+            updater::current_version,
             updater::check_update,
             updater::download_update,
             updater::install_update,

@@ -8,7 +8,6 @@ pub struct AppSettings {
     pub lang: String,
     pub max_messages_in_memory: i64,
     pub auto_resub: bool,
-    pub auto_check_update: bool,
 }
 
 impl Default for AppSettings {
@@ -18,7 +17,6 @@ impl Default for AppSettings {
             lang: "zh".into(),
             max_messages_in_memory: 1000,
             auto_resub: true,
-            auto_check_update: true,
         }
     }
 }
@@ -30,7 +28,6 @@ pub struct SettingsPatch {
     pub lang: Option<String>,
     pub max_messages_in_memory: Option<i64>,
     pub auto_resub: Option<bool>,
-    pub auto_check_update: Option<bool>,
 }
 
 fn read_key(conn: &Connection, key: &str) -> Option<String> {
@@ -59,9 +56,6 @@ pub fn get(conn: &Connection) -> AppSettings {
     if let Some(v) = read_key(conn, "auto_resub") {
         s.auto_resub = v == "true";
     }
-    if let Some(v) = read_key(conn, "auto_check_update") {
-        s.auto_check_update = v == "true";
-    }
     s
 }
 
@@ -79,13 +73,9 @@ pub fn set(conn: &Connection, patch: SettingsPatch) -> AppSettings {
     if let Some(v) = patch.auto_resub {
         current.auto_resub = v;
     }
-    if let Some(v) = patch.auto_check_update {
-        current.auto_check_update = v;
-    }
     write_key(conn, "theme", &current.theme);
     write_key(conn, "lang", &current.lang);
     write_key(conn, "max_messages_in_memory", &current.max_messages_in_memory.to_string());
     write_key(conn, "auto_resub", if current.auto_resub { "true" } else { "false" });
-    write_key(conn, "auto_check_update", if current.auto_check_update { "true" } else { "false" });
     current
 }

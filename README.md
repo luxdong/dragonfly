@@ -56,11 +56,11 @@ npm run build        # 仅构建前端（vue-tsc 类型检查 + vite build）
 
 1. 升版本：改 `src-tauri/tauri.conf.json` 的 `version`（客户端以此与线上版本比较）
 2. 打包：`npm run tauri build`，产物在 `src-tauri/target/release/bundle/`（`nsis/…-setup.exe`、`msi/….msi`）
-3. 发版：到 Gitee 仓库 `oslu/mqttxx` → **版本发布（Releases）** → 新建 Release：
+3. 发版：到 GitHub 仓库 `luxdong/mqttxx` → **Releases** → 新建 Release：
    - 标签填 `v<版本号>`（如 `v0.2.0`，客户端自动去掉 v 前缀比较）
    - 正文写更新日志（会显示在客户端更新卡片里）
-   - 上传安装包附件（`-setup.exe` 或 `.msi`）
-4. 客户端：启动时自动检查（可在设置关闭），或 设置 → 检查更新；下载完成点"立即安装"，应用退出并静默安装，重开即新版本
+   - 上传 MSI 安装包（`MQTTXX_<版本号>_x64_en-US.msi`）。当前安装包是 perMachine MSI，升级时会弹 UAC；不要混用 NSIS，避免安装模式切换。
+4. 客户端：每次启动自动检查（也可点击标题栏云朵手动检查），气泡内展示当前版本与目标版本；已是最新时不显示下载按钮；下载完成后自动提权安装并重启新版本。
 
 ## 当前范围（v0.1）
 
