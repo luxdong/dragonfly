@@ -6,7 +6,7 @@ use tauri::State;
 use crate::db::{
     self, ConnectionInput, ConnectionProfile, Db, MessageRecord, PublishRecord, Subscription,
 };
-use crate::mqtt_manager::{ConnCmd, MqttManager};
+use crate::mqtt_manager::{ConnCmd, ConnRequest, MqttManager};
 use crate::settings::{self, AppSettings, SettingsPatch};
 
 fn lock_db<'a>(db: &'a State<'a, Db>) -> std::sync::MutexGuard<'a, rusqlite::Connection> {
@@ -109,7 +109,7 @@ pub async fn subscribe_live(
     topic: String,
     qos: u8,
 ) -> Result<(), String> {
-    mgr.send(&connection_id, ConnCmd::Subscribe { topic, qos }).await
+    mgr.request(&connection_id, ConnRequest::Subscribe { topic, qos }).await
 }
 
 /// 已连接状态下在线退订
@@ -119,7 +119,7 @@ pub async fn unsubscribe_live(
     connection_id: String,
     topic: String,
 ) -> Result<(), String> {
-    mgr.send(&connection_id, ConnCmd::Unsubscribe { topic }).await
+    mgr.request(&connection_id, ConnRequest::Unsubscribe { topic }).await
 }
 
 #[tauri::command]
@@ -128,9 +128,13 @@ pub async fn publish(db: State<'_, Db>, mgr: State<'_, MqttManager>, input: Publ
         return Err("topic is required".into());
     }
     let topic = input.topic.trim().to_string();
-    mgr.send(
+    // MQTT 规范禁止 PUBLISH 携带通配符（MQTT-3.3.2-2），broker 收到会直接断开连接
+    if topic.contains('+') || topic.contains('#') {
+        return Err("publish topic must not contain wildcard characters ('+' or '#')".into());
+    }
+    mgr.request(
         &input.connection_id,
-        ConnCmd::Publish {
+        ConnRequest::Publish {
             topic: topic.clone(),
             qos: input.qos,
             retain: input.retain,

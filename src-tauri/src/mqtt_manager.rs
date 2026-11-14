@@ -1,7 +1,8 @@
 //! MQTT 连接管理器
 //!
 //! 每条连接由一个 tokio 任务承载 rumqttc EventLoop：
-//! - 命令（publish/subscribe/unsubscribe/disconnect）经 mpsc 通道下发
+//! - 请求类命令（publish/subscribe/unsubscribe）经 mpsc 下发并以 oneshot 回传真实发送结果，
+//!   失败原样返回调用方、不污染连接状态；disconnect 为即发即忘
 //! - 收到的消息进入缓冲区，攒批（>=FLUSH_AT 条或 150ms）后事务写入 SQLite 并向前端推送事件
 //! - 连接状态变化以 `conn-status` 事件广播给前端
 //! - 网络错误时 rumqttc 自带重连，这里限制"从未连上过"的失败次数避免无限重试
@@ -20,7 +21,7 @@ use rumqttc::{
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::db::{self, ConnectionProfile, Db, MessageRecord, Subscription};
 
@@ -45,7 +46,8 @@ pub struct MessageBatchEvent {
     pub items: Vec<MessageRecord>,
 }
 
-pub enum ConnCmd {
+/// 需要真实发送结果的请求（结果经 oneshot 回传调用方，失败不污染连接状态）
+pub enum ConnRequest {
     Publish {
         topic: String,
         qos: u8,
@@ -58,6 +60,25 @@ pub enum ConnCmd {
     },
     Unsubscribe {
         topic: String,
+    },
+}
+
+pub enum ConnCmd {
+    Publish {
+        topic: String,
+        qos: u8,
+        retain: bool,
+        payload: Vec<u8>,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    Subscribe {
+        topic: String,
+        qos: u8,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    Unsubscribe {
+        topic: String,
+        reply: oneshot::Sender<Result<(), String>>,
     },
     Disconnect,
 }
@@ -107,15 +128,38 @@ impl MqttManager {
         Ok(())
     }
 
+    async fn get_tx(&self, id: &str) -> Result<mpsc::Sender<ConnCmd>, String> {
+        let conns = self.conns.lock().unwrap();
+        conns
+            .get(id)
+            .cloned()
+            .ok_or_else(|| "connection is not running".to_string())
+    }
+
+    /// 即发即忘的控制命令（Disconnect）
     pub async fn send(&self, id: &str, cmd: ConnCmd) -> Result<(), String> {
-        let tx = {
-            let conns = self.conns.lock().unwrap();
-            conns
-                .get(id)
-                .cloned()
-                .ok_or_else(|| "connection is not running".to_string())?
-        };
+        let tx = self.get_tx(id).await?;
         tx.send(cmd).await.map_err(|_| "connection has stopped".to_string())
+    }
+
+    /// 需要真实发送结果的请求：等待连接任务回传，失败原样返回（不污染连接状态）
+    pub async fn request(&self, id: &str, req: ConnRequest) -> Result<(), String> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        let cmd = match req {
+            ConnRequest::Publish { topic, qos, retain, payload } => {
+                ConnCmd::Publish { topic, qos, retain, payload, reply: reply_tx }
+            }
+            ConnRequest::Subscribe { topic, qos } => ConnCmd::Subscribe { topic, qos, reply: reply_tx },
+            ConnRequest::Unsubscribe { topic } => ConnCmd::Unsubscribe { topic, reply: reply_tx },
+        };
+        let tx = self.get_tx(id).await?;
+        tx.send(cmd).await.map_err(|_| "connection has stopped".to_string())?;
+        // 10s 兜底：连接任务卡死时不让命令层永久挂起
+        match tokio::time::timeout(Duration::from_secs(10), reply_rx).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(_)) => Err("connection has stopped".to_string()),
+            Err(_) => Err("connection is busy; request timed out".into()),
+        }
     }
 
     pub fn is_running(&self, id: &str) -> bool {
@@ -541,35 +585,43 @@ async fn run_connection(
             cmd = rx.recv() => {
                 let Some(cmd) = cmd else { break };
                 match cmd {
-                    ConnCmd::Publish { topic, qos, retain, payload } => {
+                    ConnCmd::Publish { topic, qos, retain, payload, reply } => {
                         let (text, binary) = decode_payload(&payload);
-                        buffer.push(MessageRecord {
-                            id: 0,
-                            connection_id: id.clone(),
-                            direction: 1,
-                            topic: topic.clone(),
-                            qos,
-                            retain,
-                            payload: text,
-                            payload_binary: binary,
-                            ts: db::now_ms(),
-                        });
-                        if let Err(e) = send_publish(&mut pair, topic, qos, retain, payload).await {
-                            mgr.emit_status(&id, "error", Some(format!("publish failed: {e}")));
+                        // 先真实发送：成功才计入消息列表；失败原样回传调用方（toast），不污染连接状态
+                        let res = send_publish(&mut pair, topic.clone(), qos, retain, payload).await;
+                        if let Err(e) = &res {
+                            eprintln!("[mqtt:{id}] publish {topic} failed: {e}");
+                        } else {
+                            buffer.push(MessageRecord {
+                                id: 0,
+                                connection_id: id.clone(),
+                                direction: 1,
+                                topic,
+                                qos,
+                                retain,
+                                payload: text,
+                                payload_binary: binary,
+                                ts: db::now_ms(),
+                            });
+                            if buffer.len() >= FLUSH_AT {
+                                flush_buffer(&app, &id, &mut buffer);
+                            }
                         }
-                        if buffer.len() >= FLUSH_AT {
-                            flush_buffer(&app, &id, &mut buffer);
-                        }
+                        let _ = reply.send(res);
                     }
-                    ConnCmd::Subscribe { topic, qos } => {
-                        if let Err(e) = send_subscribe(&mut pair, &topic, qos).await {
-                            mgr.emit_status(&id, "error", Some(format!("subscribe failed: {e}")));
+                    ConnCmd::Subscribe { topic, qos, reply } => {
+                        let res = send_subscribe(&mut pair, &topic, qos).await;
+                        if let Err(e) = &res {
+                            eprintln!("[mqtt:{id}] subscribe {topic} failed: {e}");
                         }
+                        let _ = reply.send(res);
                     }
-                    ConnCmd::Unsubscribe { topic } => {
-                        if let Err(e) = send_unsubscribe(&mut pair, &topic).await {
-                            mgr.emit_status(&id, "error", Some(format!("unsubscribe failed: {e}")));
+                    ConnCmd::Unsubscribe { topic, reply } => {
+                        let res = send_unsubscribe(&mut pair, &topic).await;
+                        if let Err(e) = &res {
+                            eprintln!("[mqtt:{id}] unsubscribe {topic} failed: {e}");
                         }
+                        let _ = reply.send(res);
                     }
                     ConnCmd::Disconnect => {
                         let _ = send_disconnect(&mut pair).await;
