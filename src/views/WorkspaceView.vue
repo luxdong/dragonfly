@@ -1,10 +1,14 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import { IDLE_COLOR, STATUS_COLORS } from '../colors'
 import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
 import { useConnStore } from '../stores/connections'
+import Dialog from '../components/ui/Dialog.vue'
+import GlobeLogo from '../components/GlobeLogo.vue'
 import MessageList from '../components/MessageList.vue'
+import TopicCombo from '../components/TopicCombo.vue'
 import PublishBar from '../components/PublishBar.vue'
 import PublishHistoryPanel from '../components/PublishHistoryPanel.vue'
 import SubscriptionsPanel from '../components/SubscriptionsPanel.vue'
@@ -82,18 +86,38 @@ function onRowResizeStart(e: MouseEvent) {
 
 const profile = computed(() => connStore.activeProfile)
 const status = computed(() => connStore.activeStatus)
-const statusText = computed(() => t(`status.${status.value}`))
-const statusColor = computed(
-  () =>
-    ({
-      connected: '#00b17e',
-      connecting: '#e6a23c',
-      reconnecting: '#e6a23c',
-      error: '#e02020',
-      idle: '#9aa4ad',
-      disconnected: '#9aa4ad',
-    })[status.value] ?? '#9aa4ad',
+const connected = computed(() => status.value === 'connected')
+
+// ---- 放大编辑弹窗：Esc 关闭，打开时聚焦 payload，发送成功自动关闭 ----
+const ovText = ref<HTMLTextAreaElement | null>(null)
+
+function onDialogKey(e: KeyboardEvent) {
+  if (e.key === 'Escape' && connStore.pubExpanded) connStore.closePubExpanded()
+}
+
+watch(
+  () => connStore.pubExpanded,
+  async (open) => {
+    if (open) {
+      await nextTick()
+      ovText.value?.focus()
+      window.addEventListener('keydown', onDialogKey)
+    } else {
+      window.removeEventListener('keydown', onDialogKey)
+    }
+  },
 )
+onUnmounted(() => window.removeEventListener('keydown', onDialogKey))
+
+async function sendFromDialog() {
+  const ok = await connStore.sendDraft()
+  if (ok) {
+    connStore.closePubExpanded()
+    appStore.toast(t('pub.sent'), 'success')
+  }
+}
+const statusText = computed(() => t(`status.${status.value}`))
+const statusColor = computed(() => STATUS_COLORS[status.value] ?? IDLE_COLOR)
 
 function toggleConnect() {
   if (!profile.value) return
@@ -109,7 +133,7 @@ function toggleConnect() {
   <div class="workspace">
     <template v-if="connStore.profiles.length === 0">
       <div class="hero">
-        <div class="hero-logo">M</div>
+        <GlobeLogo :size="128" />
         <h1>{{ t('workspace.empty.title') }}</h1>
         <p>{{ t('workspace.empty.desc') }}</p>
         <button class="btn btn-primary" @click="appStore.openConnForm(null)">＋ {{ t('sidebar.new') }}</button>
@@ -118,13 +142,17 @@ function toggleConnect() {
     </template>
 
     <div v-else-if="!profile" class="hero">
+      <GlobeLogo :size="128" />
       <h1>{{ t('workspace.empty.title') }}</h1>
       <p>{{ t('workspace.empty.hint') }}</p>
     </div>
 
     <template v-else-if="profile">
       <div class="ws-head">
-        <span class="status-dot big" :style="{ background: statusColor }" />
+        <span
+          class="status-dot big"
+          :style="{ background: statusColor, boxShadow: `0 0 0 3px ${statusColor}2e` }"
+        />
         <span class="ws-name">{{ profile.name }}</span>
         <span class="badge mono">{{ profile.protocol }}://{{ profile.host }}:{{ profile.port }}</span>
         <span class="badge">MQTT {{ profile.protocolVersion === 5 ? '5.0' : '3.1.1' }}</span>
@@ -151,9 +179,53 @@ function toggleConnect() {
           <PublishHistoryPanel />
           <div class="left-resizer" @mousedown="onColResizeStart" />
         </div>
-        <MessageList />
+        <div class="msg-area">
+          <MessageList />
+        </div>
       </div>
       <PublishBar />
+
+      <!-- 放大编辑弹窗：与底部发布栏共享同一份草稿 -->
+      <Dialog v-model="connStore.pubExpanded" :title="t('pub.title')" :width="760">
+        <div class="pub-dlg">
+          <div class="pub-dlg-row">
+            <TopicCombo v-model="connStore.draft.topic" :disabled="!connected" />
+            <select v-model.number="connStore.draft.qos" class="field-select dlg-qos" :disabled="!connected">
+              <option :value="0">QoS 0</option>
+              <option :value="1">QoS 1</option>
+              <option :value="2">QoS 2</option>
+            </select>
+            <label class="dlg-retain" :class="{ disabled: !connected }">
+              <input v-model="connStore.draft.retain" type="checkbox" :disabled="!connected" />
+              {{ t('pub.retain') }}
+            </label>
+          </div>
+          <textarea
+            ref="ovText"
+            v-model="connStore.draft.payload"
+            class="field-textarea dlg-payload"
+            spellcheck="false"
+            :placeholder="t('pub.payloadPlaceholder')"
+            :disabled="!connected"
+            @keydown.ctrl.enter.prevent="sendFromDialog"
+            @keydown.meta.enter.prevent="sendFromDialog"
+          />
+        </div>
+        <template #footer>
+          <span class="dlg-hint">Ctrl+Enter {{ t('pub.send') }}</span>
+          <button class="btn" @click="connStore.closePubExpanded()">{{ t('common.cancel') }}</button>
+          <button class="btn" :disabled="!connected" @click="connStore.formatDraftPayload()">
+            {{ t('pub.format') }}
+          </button>
+          <button
+            class="btn btn-primary"
+            :disabled="!connected || !connStore.draft.topic.trim()"
+            @click="sendFromDialog"
+          >
+            {{ t('pub.send') }} ⇧
+          </button>
+        </template>
+      </Dialog>
     </template>
   </div>
 </template>
@@ -173,19 +245,7 @@ function toggleConnect() {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 12px;
-}
-.hero-logo {
-  width: 64px;
-  height: 64px;
-  border-radius: 18px;
-  background: var(--primary);
-  color: #fff;
-  font-size: 34px;
-  font-weight: 800;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  gap: 16px;
 }
 .hero h1 {
   font-size: 20px;
@@ -268,5 +328,51 @@ function toggleConnect() {
 }
 .left-resizer:hover {
   background: color-mix(in srgb, var(--primary) 25%, transparent);
+}
+.msg-area {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* 放大编辑弹窗内容 */
+.pub-dlg {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pub-dlg-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dlg-qos {
+  width: 86px;
+  flex-shrink: 0;
+}
+.dlg-retain {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--fs-md);
+  color: var(--text-dim);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.dlg-retain.disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.dlg-payload {
+  height: min(46vh, 430px);
+  resize: none;
+  margin: 0;
+}
+.dlg-hint {
+  margin-right: auto;
+  font-size: var(--fs-md);
+  color: var(--text-faint);
+  font-family: var(--mono);
 }
 </style>

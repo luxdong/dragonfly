@@ -32,9 +32,12 @@ export const useConnStore = defineStore('connections', {
     topicFilters: {} as Record<string, string>,
     /** 每连接的发布历史（常驻面板数据源） */
     publishHistory: {} as Record<string, PublishRecord[]>,
-    /** 待回填到发布栏的草稿（PublishHistoryPanel → PublishBar） */
-    draftToApply: null as (PublishRecord & { seq: number }) | null,
-    draftSeq: 0,
+    /** 未读消息数：仅累计非当前选中连接收到的新消息，选中即清零 */
+    unread: {} as Record<string, number>,
+    /** 发布栏草稿（PublishBar 与放大编辑层共享同一份） */
+    draft: { topic: '', qos: 0, retain: false, payload: '' },
+    /** 放大编辑层是否打开（覆盖消息列表区域，左栏保持可见） */
+    pubExpanded: false,
     loadingHistory: false,
     eventsInited: false,
   }),
@@ -71,6 +74,9 @@ export const useConnStore = defineStore('connections', {
         const arr = this.messages[ev.connectionId] ?? (this.messages[ev.connectionId] = [])
         arr.push(...ev.items)
         this.trimMemory(ev.connectionId)
+        if (ev.connectionId !== this.activeId) {
+          this.unread[ev.connectionId] = (this.unread[ev.connectionId] ?? 0) + ev.items.length
+        }
       })
     },
     trimMemory(connectionId: string) {
@@ -90,6 +96,7 @@ export const useConnStore = defineStore('connections', {
     async select(id: string | null) {
       this.activeId = id
       if (!id) return
+      this.unread[id] = 0
       if (this.messages[id] === undefined) await this.loadHistory(id)
       if (this.subs[id] === undefined) {
         try {
@@ -175,6 +182,7 @@ export const useConnStore = defineStore('connections', {
       delete this.hasEarlier[id]
       delete this.topicFilters[id]
       delete this.publishHistory[id]
+      delete this.unread[id]
       if (this.activeId === id) this.activeId = null
     },
     async connect(id: string) {
@@ -236,10 +244,54 @@ export const useConnStore = defineStore('connections', {
     clearTopicFilter(id: string) {
       this.topicFilters[id] = ''
     },
-    /** 把一条记录回填到发布栏 */
+    /** 切换连接时清空发布草稿 */
+    resetDraft() {
+      this.draft = { topic: '', qos: 0, retain: false, payload: '' }
+      this.pubExpanded = false
+    },
+    /** 把一条记录回填到发布草稿 */
     applyDraft(record: PublishRecord) {
-      this.draftSeq += 1
-      this.draftToApply = { ...record, seq: this.draftSeq }
+      this.draft.topic = record.topic
+      this.draft.qos = record.qos
+      this.draft.retain = record.retain
+      this.draft.payload = record.payload
+    },
+    /** 格式化草稿 payload 为 JSON；失败 toast 并返回 false */
+    formatDraftPayload(): boolean {
+      const { t } = useI18n()
+      try {
+        this.draft.payload = JSON.stringify(JSON.parse(this.draft.payload), null, 2)
+        return true
+      } catch {
+        useAppStore().toast(t('pub.invalidJson'), 'error')
+        return false
+      }
+    },
+    /** 发布当前草稿；成功返回 true，失败已 toast */
+    async sendDraft(): Promise<boolean> {
+      const id = this.activeId
+      if (!id || this.activeStatus !== 'connected' || !this.draft.topic.trim()) return false
+      try {
+        await this.publish({
+          connectionId: id,
+          topic: this.draft.topic.trim(),
+          qos: this.draft.qos,
+          retain: this.draft.retain,
+          payload: this.draft.payload,
+        })
+        // 发布记录由 Rust 侧落库，刷新常驻面板
+        await this.loadPublishHistory(id)
+        return true
+      } catch (e) {
+        useAppStore().toast(String(e), 'error')
+        return false
+      }
+    },
+    openPubExpanded() {
+      this.pubExpanded = true
+    },
+    closePubExpanded() {
+      this.pubExpanded = false
     },
     async loadPublishHistory(id: string) {
       try {

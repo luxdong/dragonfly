@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import { PRIMARY } from '../colors'
 import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
 import { useConnStore } from '../stores/connections'
@@ -82,7 +83,7 @@ async function remove(topicId: string, subTopic: string) {
         :title="t('sub.clickToFilter')"
         @click="toggleFilter(s.topic)"
       >
-        <span class="status-dot" :style="{ background: s.color || '#06b17e' }" />
+        <span class="status-dot" :style="{ background: s.color || PRIMARY }" />
         <span class="sub-topic" :title="s.topic">{{ s.topic }}</span>
         <span class="badge">Q{{ s.qos }}</span>
         <button class="btn btn-ghost btn-sm del" @click="remove(s.id, s.topic)">✕</button>
@@ -145,14 +146,15 @@ async function remove(topicId: string, subTopic: string) {
   align-items: center;
   gap: 7px;
   padding: 6px 7px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
+  transition: background 0.12s;
 }
 .sub-item:hover {
   background: var(--panel-2);
 }
 .sub-item.selected {
-  background: color-mix(in srgb, var(--primary) 14%, transparent);
+  background: var(--primary-tint);
   box-shadow: inset 2px 0 0 var(--primary);
 }
 .sub-item:hover .del {

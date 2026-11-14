@@ -116,7 +116,7 @@ function setAutoResub(v: boolean) {
 .seg {
   display: flex;
   border: 1px solid var(--border);
-  border-radius: 7px;
+  border-radius: var(--radius-md);
   overflow: hidden;
 }
 .seg-btn {
@@ -125,6 +125,11 @@ function setAutoResub(v: boolean) {
   padding: 6px 16px;
   cursor: pointer;
   color: var(--text-dim);
+  transition: background 0.12s, color 0.12s;
+}
+.seg-btn:hover:not(.active) {
+  color: var(--text);
+  background: var(--panel-2);
 }
 .seg-btn.active {
   background: var(--primary);

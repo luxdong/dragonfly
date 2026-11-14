@@ -114,7 +114,6 @@ export interface AppSettings {
   lang: 'zh' | 'en'
   maxMessagesInMemory: number
   autoResub: boolean
-  autoCheckUpdate: boolean
 }
 
 export type ConnStatus = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'disconnected' | 'error'

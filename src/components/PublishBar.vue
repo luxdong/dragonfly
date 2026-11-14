@@ -1,111 +1,112 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { useI18n } from '../i18n'
-import { useAppStore } from '../stores/app'
 import { useConnStore } from '../stores/connections'
+import TopicCombo from './TopicCombo.vue'
 
 const { t } = useI18n()
-const appStore = useAppStore()
 const connStore = useConnStore()
-
-const topic = ref('')
-const payload = ref('')
-const qos = ref(0)
-const retain = ref(false)
-const sending = ref(false)
 
 const connected = () => connStore.activeStatus === 'connected'
 
-// 发布记录面板点击条目 → 回填到表单
-watch(
-  () => connStore.draftToApply,
-  (d) => {
-    if (!d) return
-    topic.value = d.topic
-    payload.value = d.payload
-    qos.value = d.qos
-    retain.value = d.retain
-  },
-)
-
-// 切换连接：清空表单
+// 切换连接：清空草稿并收起放大层
 watch(
   () => connStore.activeId,
-  () => {
-    topic.value = ''
-    payload.value = ''
-    qos.value = 0
-    retain.value = false
-  },
+  () => connStore.resetDraft(),
 )
 
-function formatJson() {
-  try {
-    payload.value = JSON.stringify(JSON.parse(payload.value), null, 2)
-  } catch {
-    appStore.toast('invalid JSON', 'error')
+// ---- payload 高度：顶缘把手拖拽调节，全局持久化 ----
+const PUB_H_KEY = 'mqttxx.pubPayloadHeight'
+const MIN_PAYLOAD_H = 72
+const MIN_LIST_H = 160 // 消息列表至少保留的高度
+// 0 = 未调过，保持默认 4 行
+const payloadH = ref(Math.max(0, Number(localStorage.getItem(PUB_H_KEY)) || 0))
+
+const pubEl = ref<HTMLElement | null>(null)
+
+function clampH(h: number, max: number): number {
+  return Math.min(max, Math.max(MIN_PAYLOAD_H, h))
+}
+
+/** 发布卡上缘把手：向上拖 payload 变高，消息列表相应变矮 */
+function onHandleDown(e: MouseEvent) {
+  if (!connected()) return
+  e.preventDefault()
+  const startY = e.clientY
+  const startH = payloadH.value || (pubEl.value?.querySelector('textarea') as HTMLElement | null)?.offsetHeight || MIN_PAYLOAD_H
+  // 上限 = 当前高度 + 消息列表可让出的空间（previousElementSibling 即 .ws-body）
+  const body = pubEl.value?.previousElementSibling as HTMLElement | null
+  const maxH = startH + Math.max(0, (body?.clientHeight ?? 0) - MIN_LIST_H)
+  const onMove = (ev: MouseEvent) => {
+    payloadH.value = clampH(startH - (ev.clientY - startY), maxH)
   }
+  const onUp = () => {
+    localStorage.setItem(PUB_H_KEY, String(payloadH.value))
+    document.removeEventListener('mousemove', onMove)
+    document.removeEventListener('mouseup', onUp)
+    document.body.style.userSelect = ''
+  }
+  document.body.style.userSelect = 'none'
+  document.addEventListener('mousemove', onMove)
+  document.addEventListener('mouseup', onUp)
 }
 
 async function send() {
-  if (!connected() || !connStore.activeId || !topic.value.trim()) return
-  sending.value = true
-  try {
-    await connStore.publish({
-      connectionId: connStore.activeId,
-      topic: topic.value.trim(),
-      qos: qos.value,
-      retain: retain.value,
-      payload: payload.value,
-    })
-    // 发布记录由 Rust 侧落库，刷新常驻面板
-    await connStore.loadPublishHistory(connStore.activeId)
-  } catch (e) {
-    appStore.toast(String(e), 'error')
-  } finally {
-    sending.value = false
-  }
+  await connStore.sendDraft()
 }
 </script>
 
 <template>
-  <div class="pub card">
+  <div ref="pubEl" class="pub card">
+    <div class="pub-resizer" :class="{ disabled: !connected() }" title="" @mousedown="onHandleDown" />
     <div class="pub-row">
-      <input
-        v-model="topic"
-        class="field-input topic"
-        :placeholder="t('pub.topicPlaceholder')"
-        :disabled="!connected()"
-        @keydown.enter="send"
-      />
-      <select v-model.number="qos" class="field-select qos" :disabled="!connected()">
+      <TopicCombo v-model="connStore.draft.topic" :disabled="!connected()" @enter="send" />
+      <select v-model.number="connStore.draft.qos" class="field-select qos" :disabled="!connected()">
         <option :value="0">QoS 0</option>
         <option :value="1">QoS 1</option>
         <option :value="2">QoS 2</option>
       </select>
       <label class="retain" :class="{ disabled: !connected() }">
-        <input v-model="retain" type="checkbox" :disabled="!connected()" /> {{ t('pub.retain') }}
+        <input v-model="connStore.draft.retain" type="checkbox" :disabled="!connected()" /> {{ t('pub.retain') }}
       </label>
-      <button class="btn btn-sm" :disabled="!connected()" @click="formatJson">{{ t('pub.format') }}</button>
-      <button class="btn btn-primary" :disabled="!connected() || !topic.trim() || sending" @click="send">
+      <button class="btn btn-sm" :disabled="!connected()" @click="connStore.formatDraftPayload()">
+        {{ t('pub.format') }}
+      </button>
+      <button
+        class="btn btn-primary"
+        :disabled="!connected() || !connStore.draft.topic.trim()"
+        @click="send"
+      >
         {{ t('pub.send') }} ⇧
       </button>
     </div>
-    <textarea
-      v-model="payload"
-      class="field-textarea payload"
-      rows="4"
-      spellcheck="false"
-      :placeholder="t('pub.payloadPlaceholder')"
-      :disabled="!connected()"
-      @keydown.ctrl.enter.prevent="send"
-      @keydown.meta.enter.prevent="send"
-    />
+    <div class="payload-wrap">
+      <textarea
+        v-model="connStore.draft.payload"
+        class="field-textarea payload"
+        rows="4"
+        spellcheck="false"
+        :style="payloadH ? { height: payloadH + 'px' } : undefined"
+        :placeholder="t('pub.payloadPlaceholder')"
+        :disabled="!connected()"
+        @keydown.ctrl.enter.prevent="send"
+        @keydown.meta.enter.prevent="send"
+      />
+      <button
+        class="expand-btn"
+        :title="t('pub.expand')"
+        :disabled="!connected()"
+        @click="connStore.openPubExpanded()"
+      >
+        ⛶
+      </button>
+    </div>
   </div>
 </template>
 
 <style scoped>
 .pub {
+  position: relative;
   flex-shrink: 0;
   margin: 10px 14px 14px;
   padding: 10px 12px;
@@ -113,15 +114,27 @@ async function send() {
   flex-direction: column;
   gap: 8px;
 }
+/* 卡片上缘隐形把手：向上拖编辑区变高 */
+.pub-resizer {
+  position: absolute;
+  top: -5px;
+  left: 0;
+  right: 0;
+  height: 9px;
+  cursor: row-resize;
+  z-index: 10;
+}
+.pub-resizer:hover {
+  background: color-mix(in srgb, var(--primary) 25%, transparent);
+  border-radius: 4px;
+}
+.pub-resizer.disabled {
+  cursor: not-allowed;
+}
 .pub-row {
   display: flex;
   gap: 8px;
   align-items: center;
-}
-.topic {
-  flex: 1;
-  min-width: 0;
-  font-family: var(--mono);
 }
 .qos {
   width: 86px;
@@ -139,7 +152,35 @@ async function send() {
   opacity: 0.5;
   cursor: not-allowed;
 }
+.payload-wrap {
+  position: relative;
+}
 .payload {
   margin: 0;
+}
+.expand-btn {
+  position: absolute;
+  top: 5px;
+  right: 8px;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.expand-btn:hover:not(:disabled) {
+  background: var(--panel-2);
+  color: var(--text);
+}
+.expand-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 </style>

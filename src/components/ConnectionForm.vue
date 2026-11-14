@@ -395,7 +395,7 @@ async function save() {
 .form-card {
   background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-lg);
   box-shadow: var(--shadow);
   width: min(680px, 100%);
   display: flex;
@@ -405,18 +405,19 @@ async function save() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 16px 20px 10px;
-  font-size: 16px;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-lg);
   font-weight: 700;
 }
 .form-body {
-  padding: 4px 20px 16px;
+  padding: 16px 20px;
 }
 .form-foot {
   display: flex;
   justify-content: flex-end;
   gap: 10px;
-  padding: 14px 20px;
+  padding: 12px 20px;
   border-top: 1px solid var(--border);
 }
 .grid2 {
@@ -451,7 +452,8 @@ async function save() {
 .cert-head {
   margin-top: 14px;
   font-weight: 600;
-  font-size: 13px;
+  font-size: var(--fs-base);
+  color: var(--text-dim);
 }
 .cert-row {
   display: flex;
@@ -498,9 +500,15 @@ async function save() {
 }
 .adv-toggle {
   margin-top: 12px;
+  color: var(--text-dim);
 }
+/* 高级/遗嘱折叠块：软容器分组（不改结构，仅视觉收纳） */
 .adv {
-  margin-top: 4px;
+  margin-top: 6px;
+  background: color-mix(in srgb, var(--panel-2) 55%, transparent);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 2px 12px 12px;
 }
 .will {
   margin-bottom: 8px;

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { IDLE_COLOR } from '../colors'
 import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
 import { useConnStore } from '../stores/connections'
@@ -128,7 +129,7 @@ async function clearAll() {
           <div class="chat-item" :class="item.direction === 0 ? 'in' : 'out'">
             <div class="bubble" @click="openDetail(item)">
               <div class="bubble-head">
-                <span class="dot" :style="{ background: subColor(item.topic) ?? '#9aa4ad' }" />
+                <span class="dot" :style="{ background: subColor(item.topic) ?? IDLE_COLOR }" />
                 <span class="b-topic" :title="item.topic">{{ item.topic }}</span>
                 <span class="badge">Q{{ item.qos }}</span>
                 <span v-if="item.retain" class="badge retain">R</span>
@@ -168,9 +169,9 @@ async function clearAll() {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  background: color-mix(in srgb, var(--primary) 14%, transparent);
+  background: var(--primary-tint);
   color: var(--primary);
-  border-radius: 5px;
+  border-radius: var(--radius-sm);
   padding: 3px 6px 3px 9px;
   max-width: 240px;
   font-family: var(--mono);
@@ -201,7 +202,8 @@ async function clearAll() {
   position: relative;
   background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
   overflow: hidden;
 }
 .load-earlier {
@@ -211,7 +213,7 @@ async function clearAll() {
   transform: translateX(-50%);
   z-index: 5;
   box-shadow: var(--shadow);
-  border-radius: 6px;
+  border-radius: var(--radius-md);
 }
 .chat-item {
   height: 100%;
@@ -228,26 +230,27 @@ async function clearAll() {
 .bubble {
   max-width: 76%;
   min-width: 0;
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   padding: 7px 11px;
   cursor: pointer;
   border: 1px solid var(--border);
   overflow: hidden;
+  transition: background 0.12s;
 }
 .chat-item.in .bubble {
   background: var(--panel-2);
   border-top-left-radius: 2px;
 }
 .chat-item.in .bubble:hover {
-  background: var(--border);
+  background: color-mix(in srgb, var(--border) 45%, var(--panel-2));
 }
 .chat-item.out .bubble {
-  background: color-mix(in srgb, var(--primary) 13%, var(--panel));
-  border-color: color-mix(in srgb, var(--primary) 35%, var(--border));
+  background: var(--primary-tint);
+  border-color: var(--primary-border);
   border-top-right-radius: 2px;
 }
 .chat-item.out .bubble:hover {
-  background: color-mix(in srgb, var(--primary) 20%, var(--panel));
+  background: var(--primary-tint-strong);
 }
 .bubble-head {
   display: flex;

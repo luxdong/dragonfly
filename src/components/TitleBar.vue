@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { api, updateEvents } from '../api'
 import { useI18n } from '../i18n'
@@ -9,13 +8,13 @@ import type { DownloadProgress } from '../types'
 
 const { t } = useI18n()
 const appStore = useAppStore()
-const router = useRouter()
 const win = getCurrentWindow()
 
 const bubbleVisible = ref(false)
 const checking = ref(false)
 const error = ref('')
 const downloading = ref(false)
+const installing = ref(false)
 const progress = ref<DownloadProgress>({ received: 0, total: 0 })
 const downloadedPath = ref('')
 const wrapRef = ref<HTMLElement | null>(null)
@@ -25,6 +24,33 @@ const percent = computed(() =>
     ? Math.min(100, Math.round((progress.value.received / progress.value.total) * 100))
     : 0,
 )
+
+function parseVersion(v: string): number[] {
+  return v
+    .trim()
+    .replace(/^[vV]/, '')
+    .split('.')
+    .map((p) => Number.parseInt(p, 10) || 0)
+}
+
+/** 分段数值比较：1.2.10 > 1.2.9 */
+function isNewer(latest: string, current: string): boolean {
+  const l = parseVersion(latest)
+  const c = parseVersion(current)
+  for (let i = 0; i < Math.max(l.length, c.length); i++) {
+    const li = l[i] ?? 0
+    const ci = c[i] ?? 0
+    if (li !== ci) return li > ci
+  }
+  return false
+}
+
+const currentVersion = computed(() => appStore.currentVersion || appStore.updateInfo?.currentVersion || '')
+/** 只有确实比当前版本新时，才允许展示下载入口 */
+const hasUpdate = computed(() => {
+  const latest = appStore.updateInfo?.latestVersion
+  return !!latest && !!currentVersion.value && isNewer(latest, currentVersion.value)
+})
 
 function fmtSize(bytes: number): string {
   if (bytes >= 1024 * 1024) return (bytes / 1024 / 1024).toFixed(1) + ' MB'
@@ -48,6 +74,7 @@ async function onCloud(e: MouseEvent) {
   try {
     const info = await api.checkUpdate()
     appStore.updateInfo = info
+    if (info) appStore.currentVersion = info.currentVersion
     if (!info) {
       // 无更新时自动收起
       closeTimer = window.setTimeout(() => (bubbleVisible.value = false), 4000)
@@ -74,14 +101,16 @@ const unlisten = updateEvents.onProgress((p) => (progress.value = p))
 onUnmounted(() => unlisten.then((fn) => fn()))
 
 async function download() {
-  if (!appStore.updateInfo) return
+  if (!hasUpdate.value || !appStore.updateInfo) return
   downloading.value = true
   progress.value = { received: 0, total: appStore.updateInfo.assetSize }
   try {
     downloadedPath.value = await api.downloadUpdate(appStore.updateInfo)
     appStore.toast(t('update.downloadDone'), 'success')
+    // 下载完成后直接进入安装，无需再点一次“立即安装”
+    await install()
   } catch (e) {
-    appStore.toast(String(e), 'error')
+    appStore.toast(`${t('update.downloadFailed')}: ${e}`, 'error')
   } finally {
     downloading.value = false
   }
@@ -89,21 +118,14 @@ async function download() {
 
 async function install() {
   if (!downloadedPath.value) return
-  if (!confirm(t('update.installConfirm'))) return
+  installing.value = true
   try {
     await api.installUpdate(downloadedPath.value)
   } catch (e) {
-    appStore.toast(String(e), 'error')
+    installing.value = false
+    downloadedPath.value = ''
+    appStore.toast(`${t('update.installFailed')}: ${e}`, 'error')
   }
-}
-
-function setAutoCheck(v: boolean) {
-  appStore.updateSettings({ autoCheckUpdate: v })
-}
-
-function goSettings() {
-  bubbleVisible.value = false
-  router.push('/settings')
 }
 
 const minimize = () => win.minimize()
@@ -113,60 +135,67 @@ const close = () => win.close()
 
 <template>
   <div class="titlebar">
-    <div class="tb-brand">MQTTXX</div>
+    <!-- 品牌标识只在侧栏展示，标题栏仅保留拖拽区与窗口控制 -->
     <div class="tb-drag" data-tauri-drag-region />
 
     <!-- 更新中心入口 -->
     <div ref="wrapRef" class="tb-cloud-wrap">
       <button
         class="tb-btn tb-cloud"
-        :class="{ 'has-update': appStore.updateInfo }"
-        :title="t('update.title')"
+        :class="{ 'has-update': hasUpdate }"
+        :title="currentVersion ? `${t('update.title')} · v${currentVersion}` : t('update.title')"
         @click.stop="onCloud"
       >
         <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
         </svg>
-        <span v-if="appStore.updateInfo" class="tb-dot" />
+        <span v-if="hasUpdate" class="tb-dot" />
       </button>
 
       <!-- 更新气泡 -->
       <div v-if="bubbleVisible" class="tb-bubble" @click.stop>
+        <!-- 当前版本 / 新版本对比：无论是否已是最新都展示 -->
+        <div class="uc-versions">
+          <span class="uc-version-label">{{ t('update.current') }}</span>
+          <span class="uc-version">{{ currentVersion ? `v${currentVersion}` : '…' }}</span>
+          <template v-if="hasUpdate">
+            <span class="uc-arrow">→</span>
+            <span class="uc-version-label">{{ t('update.newVersion') }}</span>
+            <span class="uc-version new">v{{ appStore.updateInfo?.latestVersion }}</span>
+            <span class="uc-size">{{ fmtSize(appStore.updateInfo?.assetSize ?? 0) }}</span>
+          </template>
+        </div>
+
         <div v-if="checking" class="tb-bubble-text">{{ t('update.checking') }}</div>
 
         <div v-else-if="error" class="tb-bubble-text error">{{ error }}</div>
 
-        <template v-else-if="appStore.updateInfo">
-          <div class="uc-line">
-            <span class="uc-version">v{{ appStore.updateInfo.latestVersion }}</span>
-            <span class="uc-size">{{ fmtSize(appStore.updateInfo.assetSize) }}</span>
-          </div>
-          <pre v-if="appStore.updateInfo.notes" class="uc-notes">{{ appStore.updateInfo.notes }}</pre>
+        <template v-else-if="hasUpdate">
+          <pre v-if="appStore.updateInfo?.notes" class="uc-notes">{{ appStore.updateInfo.notes }}</pre>
 
           <div v-if="downloading || downloadedPath" class="uc-progress">
             <div class="uc-bar">
               <div class="uc-bar-fill" :style="{ width: (downloadedPath ? 100 : percent) + '%' }" />
             </div>
             <span class="uc-pct">
-              {{ downloadedPath ? t('update.downloadDone') : `${t('update.downloading')} ${percent}%` }}
+              {{
+                installing
+                  ? t('update.installing')
+                  : downloadedPath
+                    ? t('update.downloadDone')
+                    : `${t('update.downloading')} ${percent}%`
+              }}
             </span>
           </div>
 
-          <div class="uc-actions">
-            <button v-if="!downloadedPath" class="btn btn-primary btn-sm" :disabled="downloading" @click="download">
+          <div v-if="!downloadedPath" class="uc-actions">
+            <button class="btn btn-primary btn-sm" :disabled="downloading" @click="download">
               {{ downloading ? t('update.downloading') : t('update.download') }}
             </button>
-            <button v-else class="btn btn-primary btn-sm" @click="install">{{ t('update.install') }}</button>
-            <button class="btn btn-sm" @click="goSettings">{{ t('update.title') }} →</button>
           </div>
         </template>
 
         <div v-else class="tb-bubble-text">{{ t('update.upToDate') }}</div>
-
-        <label class="uc-auto" @click.prevent="setAutoCheck(!appStore.settings.autoCheckUpdate)">
-          <input type="checkbox" :checked="appStore.settings.autoCheckUpdate" />
-          {{ t('update.autoCheck') }}
-        </label>
       </div>
     </div>
 
@@ -194,15 +223,6 @@ const close = () => win.close()
   border-bottom: 1px solid var(--border);
   user-select: none;
 }
-.tb-brand {
-  display: flex;
-  align-items: center;
-  padding-left: 12px;
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--text-faint);
-  letter-spacing: 0.5px;
-}
 .tb-drag {
   flex: 1;
 }
@@ -221,6 +241,7 @@ const close = () => win.close()
   align-items: center;
   justify-content: center;
   position: relative;
+  transition: background 0.12s, color 0.12s;
 }
 .tb-btn:hover {
   background: var(--panel-2);
@@ -247,7 +268,7 @@ const close = () => win.close()
   width: 340px;
   background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   box-shadow: var(--shadow);
   padding: 12px 14px;
   display: flex;
@@ -262,18 +283,33 @@ const close = () => win.close()
 .tb-bubble-text.error {
   color: var(--danger);
 }
-.uc-line {
+.uc-versions {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.uc-version-label {
+  font-size: 11px;
+  color: var(--text-faint);
 }
 .uc-version {
   font-family: var(--mono);
   font-weight: 700;
+  font-size: 13px;
+  color: var(--text);
+}
+.uc-version.new {
   font-size: 14px;
   color: var(--primary);
 }
+.uc-arrow {
+  margin: 0 2px;
+  font-size: 12px;
+  color: var(--text-faint);
+}
 .uc-size {
+  margin-left: auto;
   font-size: 11px;
   color: var(--text-faint);
   font-family: var(--mono);
@@ -288,7 +324,7 @@ const close = () => win.close()
   max-height: 110px;
   overflow-y: auto;
   background: var(--panel-2);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   padding: 6px 8px;
 }
 .uc-progress {
@@ -317,18 +353,8 @@ const close = () => win.close()
   align-items: center;
   gap: 8px;
 }
-.uc-auto {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  color: var(--text-faint);
-  cursor: pointer;
-  border-top: 1px solid var(--border);
-  padding-top: 8px;
-}
 .tb-close:hover {
-  background: #e81123;
+  background: var(--danger);
   color: #fff;
 }
 </style>

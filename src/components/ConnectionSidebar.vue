@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { IDLE_COLOR, STATUS_COLORS } from '../colors'
 import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
 import { useConnStore } from '../stores/connections'
 import type { ConnectionProfile } from '../types'
 import Dropdown from './ui/Dropdown.vue'
+import GlobeLogo from './GlobeLogo.vue'
 
 const router = useRouter()
 const { t } = useI18n()
@@ -64,14 +66,7 @@ function openNew() {
 
 function statusColor(p: ConnectionProfile): string {
   const s = connStore.statuses[p.id] ?? 'idle'
-  return (
-    {
-      connected: '#00b17e',
-      connecting: '#e6a23c',
-      reconnecting: '#e6a23c',
-      error: '#e02020',
-    } as Record<string, string>
-  )[s] ?? '#9aa4ad'
+  return STATUS_COLORS[s] ?? IDLE_COLOR
 }
 </script>
 
@@ -86,8 +81,10 @@ function statusColor(p: ConnectionProfile): string {
 
   <aside v-else class="sidebar">
     <div class="brand">
-      <div class="logo">M</div>
-      <div class="brand-name">{{ t('app.name') }}</div>
+      <button class="brand-home" :title="t('sidebar.home')" @click="router.push('/workspace')">
+        <GlobeLogo :size="28" />
+        <span class="brand-name">{{ t('app.name') }}</span>
+      </button>
       <button class="btn btn-ghost btn-sm" :title="t('sidebar.collapse')" @click="appStore.toggleSidebar()">«</button>
       <button class="btn btn-ghost btn-sm settings-btn" :title="t('sidebar.settings')" @click="router.push('/settings')">
         ⚙<span v-if="appStore.updateInfo" class="red-dot" />
@@ -113,6 +110,11 @@ function statusColor(p: ConnectionProfile): string {
           <div class="conn-name">{{ p.name }}</div>
           <div class="conn-addr">{{ p.protocol }}://{{ p.host }}:{{ p.port }}</div>
         </div>
+        <span
+          v-if="connStore.unread[p.id]"
+          class="unread"
+          :title="t('sidebar.unread', { n: connStore.unread[p.id] })"
+        />
         <button class="btn btn-ghost btn-sm more" @click.stop="openMenu($event, p)">⋯</button>
       </div>
       <div v-if="filtered.length === 0" class="list-empty">{{ t('sidebar.empty') }}</div>
@@ -177,25 +179,37 @@ function statusColor(p: ConnectionProfile): string {
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 4px;
   padding: 14px 14px 10px;
 }
-.logo {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  background: var(--primary);
-  color: #fff;
-  font-weight: 700;
-  font-size: 16px;
+/* 品牌=主页入口：地球 + 应用名整体可点击，返回欢迎页 */
+.brand-home {
   display: flex;
   align-items: center;
-  justify-content: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  padding: 4px 6px;
+  margin-left: -6px;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  color: inherit;
+  text-align: left;
+  transition: background 0.12s;
+}
+.brand-home:hover {
+  background: var(--panel-2);
 }
 .brand-name {
   font-weight: 700;
   font-size: 15px;
   flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .toolbar {
   padding: 4px 12px 10px;
@@ -219,16 +233,20 @@ function statusColor(p: ConnectionProfile): string {
   align-items: center;
   gap: 9px;
   padding: 8px 9px;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   cursor: pointer;
   margin-bottom: 2px;
+  transition: background 0.12s;
 }
 .conn-item:hover {
   background: var(--panel-2);
 }
 .conn-item.active {
-  background: var(--panel-2);
+  background: var(--primary-tint);
   box-shadow: inset 3px 0 0 var(--primary);
+}
+.conn-item.active .conn-name {
+  color: var(--primary);
 }
 .conn-meta {
   flex: 1;
@@ -251,8 +269,17 @@ function statusColor(p: ConnectionProfile): string {
 .more {
   opacity: 0;
 }
-.conn-item:hover .more {
+.conn-item:hover .more,
+.conn-item.active .more {
   opacity: 1;
+}
+.unread {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--danger);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 18%, transparent);
 }
 .list-empty {
   text-align: center;

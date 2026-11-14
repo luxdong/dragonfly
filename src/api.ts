@@ -48,6 +48,7 @@ export const api = {
   settingsGet: () => invoke<AppSettings>('settings_get'),
   settingsSet: (patch: Partial<AppSettings>) => invoke<AppSettings>('settings_set', { patch }),
 
+  currentVersion: () => invoke<string>('current_version'),
   checkUpdate: () => invoke<UpdateInfo | null>('check_update'),
   downloadUpdate: (info: UpdateInfo) => invoke<string>('download_update', { info }),
   installUpdate: (filePath: string) => invoke<void>('install_update', { filePath }),

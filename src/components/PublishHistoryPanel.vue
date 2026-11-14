@@ -219,7 +219,8 @@ function fmtTime(ts: number) {
   gap: 6px;
   padding: 6px 4px 4px;
   cursor: pointer;
-  border-radius: 5px;
+  border-radius: var(--radius-sm);
+  transition: background 0.12s;
 }
 .ph-group-head:hover {
   background: var(--panel-2);
@@ -241,10 +242,11 @@ function fmtTime(ts: number) {
 .ph-item {
   padding: 5px 8px;
   margin: 2px 0 2px 14px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
   border: 1px solid var(--border);
   background: var(--panel);
+  transition: background 0.12s;
 }
 .ph-item:hover {
   background: var(--panel-2);

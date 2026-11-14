@@ -28,6 +28,8 @@ export const useAppStore = defineStore('app', {
     },
     /** 连接面板（侧栏）手动收起 */
     sidebarCollapsed: localStorage.getItem('mqttxx.sidebarCollapsed') === '1',
+    /** 当前应用版本（用于更新界面展示） */
+    currentVersion: '',
     /** 可用的新版本（null = 无更新） */
     updateInfo: null as UpdateInfo | null,
   }),
@@ -42,6 +44,7 @@ export const useAppStore = defineStore('app', {
       try {
         const info = await api.checkUpdate()
         this.updateInfo = info
+        if (info) this.currentVersion = info.currentVersion
         if (info && !silent) this.toast(t('update.newFound', { v: info.latestVersion }), 'success')
         if (!info && !silent) this.toast(t('update.upToDate'), 'success')
         return info
@@ -66,14 +69,17 @@ export const useAppStore = defineStore('app', {
       } catch (e) {
         console.error('failed to load settings', e)
       }
-      this.applyTheme()
-      // 启动自动检查更新（后台静默）
-      if (this.settings.autoCheckUpdate) {
-        const { t } = useI18n()
-        this.checkForUpdate(true).then((info) => {
-          if (info) this.toast(t('update.newFound', { v: info.latestVersion }), 'info', 6000)
-        })
+      try {
+        this.currentVersion = await api.currentVersion()
+      } catch (e) {
+        console.error('failed to load app version', e)
       }
+      this.applyTheme()
+      // 每次启动都自动检查更新（后台静默）
+      const { t } = useI18n()
+      this.checkForUpdate(true).then((info) => {
+        if (info) this.toast(t('update.newFound', { v: info.latestVersion }), 'info', 6000)
+      })
     },
     applyTheme() {
       document.documentElement.dataset.theme = this.settings.theme

@@ -1,10 +1,19 @@
 /* ------------------------------------------------- design tokens */
 :root {
+  /* 品牌色与语义色 */
   --primary: #06b17e;
   --primary-hover: #04966b;
   --danger: #e02020;
   --warning: #e6a23c;
+  /* 主色派生（引用 --panel/--border，随主题自动适配） */
+  --primary-tint: color-mix(in srgb, var(--primary) 12%, transparent);
+  --primary-tint-strong: color-mix(in srgb, var(--primary) 20%, transparent);
+  --primary-border: color-mix(in srgb, var(--primary) 35%, var(--border));
+  /* 连接状态色（与 src/colors.ts 保持一致） */
+  --success: #00b17e;
+  --idle: #9aa4ad;
 
+  /* 表面 */
   --bg: #f4f6f8;
   --panel: #ffffff;
   --panel-2: #f0f2f4;
@@ -12,7 +21,24 @@
   --text: #1f2d3d;
   --text-dim: #6b7684;
   --text-faint: #9aa4ad;
+
+  /* 圆角三档：小控件 / 控件 / 面板 */
+  --radius-sm: 5px;
+  --radius-md: 7px;
+  --radius-lg: 10px;
+
+  /* 字号 */
+  --fs-xs: 10px;
+  --fs-sm: 11px;
+  --fs-md: 12px;
+  --fs-base: 13px;
+  --fs-lg: 15px;
+
+  /* 阴影两档：浮层 / 卡片，以及输入焦点环 */
   --shadow: 0 8px 28px rgba(15, 25, 35, 0.14);
+  --shadow-card: 0 1px 2px rgba(15, 25, 35, 0.05);
+  --focus-ring: 0 0 0 3px color-mix(in srgb, var(--primary) 22%, transparent);
+
   --mono: 'Cascadia Code', Consolas, 'JetBrains Mono', Menlo, monospace;
 }
 
@@ -25,6 +51,7 @@
   --text-dim: #98a2ae;
   --text-faint: #6d7885;
   --shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3);
 }
 
 /* ------------------------------------------------- base */
@@ -43,7 +70,7 @@ body,
 
 body {
   font-family: -apple-system, 'Segoe UI', 'Microsoft YaHei', Roboto, sans-serif;
-  font-size: 13px;
+  font-size: var(--fs-base);
   color: var(--text);
   background: var(--bg);
   -webkit-font-smoothing: antialiased;
@@ -79,15 +106,30 @@ button {
   width: 100%;
   background: var(--panel-2);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   padding: 7px 10px;
   outline: none;
-  transition: border-color 0.15s;
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s,
+    background 0.15s;
+}
+.field-input:hover,
+.field-select:hover,
+.field-textarea:hover {
+  border-color: color-mix(in srgb, var(--text-faint) 55%, var(--border));
 }
 .field-input:focus,
 .field-select:focus,
 .field-textarea:focus {
   border-color: var(--primary);
+  box-shadow: var(--focus-ring);
+}
+.field-input:disabled,
+.field-select:disabled,
+.field-textarea:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 .field-textarea {
   font-family: var(--mono);
@@ -96,7 +138,7 @@ button {
 }
 .field-label {
   display: block;
-  font-size: 12px;
+  font-size: var(--fs-md);
   color: var(--text-dim);
   margin: 12px 0 4px;
 }
@@ -114,16 +156,27 @@ button {
   border: 1px solid var(--border);
   background: var(--panel);
   color: var(--text);
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   padding: 7px 14px;
   cursor: pointer;
   white-space: nowrap;
-  transition: all 0.15s;
+  transition:
+    background 0.15s,
+    border-color 0.15s,
+    color 0.15s,
+    box-shadow 0.15s;
   user-select: none;
 }
-.btn:hover {
+.btn:hover:not(:disabled) {
   border-color: var(--primary);
   color: var(--primary);
+}
+.btn:active:not(:disabled) {
+  transform: translateY(0.5px);
+}
+.btn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
 }
 .btn:disabled {
   opacity: 0.5;
@@ -134,29 +187,34 @@ button {
   border-color: var(--primary);
   color: #fff;
 }
-.btn-primary:hover {
+.btn-primary:hover:not(:disabled) {
   background: var(--primary-hover);
+  border-color: var(--primary-hover);
   color: #fff;
+}
+.btn-primary:focus-visible {
+  box-shadow: var(--focus-ring);
 }
 .btn-danger {
   color: var(--danger);
   border-color: var(--danger);
   background: transparent;
 }
-.btn-danger:hover {
+.btn-danger:hover:not(:disabled) {
   background: var(--danger);
+  border-color: var(--danger);
   color: #fff;
 }
 .btn-sm {
   padding: 3px 9px;
-  font-size: 12px;
-  border-radius: 5px;
+  font-size: var(--fs-md);
+  border-radius: var(--radius-sm);
 }
 .btn-ghost {
   border-color: transparent;
   background: transparent;
 }
-.btn-ghost:hover {
+.btn-ghost:hover:not(:disabled) {
   background: var(--panel-2);
 }
 
@@ -164,10 +222,10 @@ button {
 .badge {
   display: inline-flex;
   align-items: center;
-  font-size: 11px;
+  font-size: var(--fs-sm);
   line-height: 1;
   padding: 3px 6px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   background: var(--panel-2);
   color: var(--text-dim);
   font-family: var(--mono);
@@ -181,7 +239,8 @@ button {
 .card {
   background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
 }
 
 /* toast */
@@ -201,7 +260,7 @@ button {
   border: 1px solid var(--border);
   border-left: 3px solid var(--primary);
   box-shadow: var(--shadow);
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   padding: 9px 16px;
   max-width: 520px;
   animation: toast-in 0.18s ease-out;
@@ -228,6 +287,7 @@ button {
   position: fixed;
   inset: 0;
   background: rgba(10, 14, 18, 0.45);
+  backdrop-filter: blur(3px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -236,7 +296,7 @@ button {
 .dialog-box {
   background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-lg);
   box-shadow: var(--shadow);
   width: min(640px, calc(100vw - 48px));
   max-height: min(720px, calc(100vh - 48px));
@@ -249,16 +309,22 @@ button {
   align-items: center;
   justify-content: space-between;
   padding: 14px 18px 10px;
-  font-size: 15px;
+  font-size: var(--fs-lg);
   font-weight: 600;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 12px;
+  margin: 0 18px;
+  padding-left: 0;
+  padding-right: 0;
 }
 .dialog-body {
-  padding: 4px 18px;
+  padding: 14px 18px 4px;
   overflow-y: auto;
 }
 .dialog-foot {
   display: flex;
   justify-content: flex-end;
+  align-items: center;
   gap: 10px;
-  padding: 14px 18px;
+  padding: 12px 18px 14px;
 }
