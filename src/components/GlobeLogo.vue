@@ -1,97 +1,94 @@
 <script setup lang="ts">
+import { onMounted, onUnmounted, ref } from 'vue'
+
 withDefaults(defineProps<{ size?: number }>(), { size: 28 })
 
-// 页面可能同时存在多个实例（侧栏 + hero），渐变 id 必须唯一
-const gid = `globe-g-${Math.random().toString(36).slice(2, 8)}`
+// —— 透明点阵球：fibonacci 布点 + 真 3D 双轴旋转逐帧投影（参考实现参数，按 28~128px 显示尺寸适配）——
+const SPHERE_R = 27
+const POINT_COUNT = 140
+const VEL_Y = 0.015 // 绕 Y 轴角速度（rad/帧，照参考）
+const VEL_X = 0.008 // 绕 X 轴角速度
+/** 点径与透明度随深度连续渐变；下限抬高过参考比例（0.27~0.76），否则 28px 侧栏下点小于半像素 */
+const R_MIN = 0.85
+const R_SPAN = 1.35
+
+interface Vec3 {
+  x: number
+  y: number
+  z: number
+}
+interface Proj {
+  x: number
+  y: number
+  z: number
+  r: number
+  o: number
+}
+
+/** fibonacci 球面均匀布点（只生成一次，多实例共享） */
+const BASE: Vec3[] = (() => {
+  const pts: Vec3[] = []
+  const GA = Math.PI * (3 - Math.sqrt(5))
+  for (let i = 0; i < POINT_COUNT; i++) {
+    const y = 1 - (i / (POINT_COUNT - 1)) * 2
+    const r = Math.sqrt(Math.max(0, 1 - y * y))
+    const phi = i * GA
+    pts.push({ x: Math.cos(phi) * r, y, z: Math.sin(phi) * r })
+  }
+  return pts
+})()
+
+let ay = 0.6
+let ax = -0.35
+let raf = 0
+
+const dots = ref<Proj[]>([])
+
+function project(p: Vec3): Proj {
+  const x1 = p.x * Math.cos(ay) - p.z * Math.sin(ay)
+  const z1 = p.x * Math.sin(ay) + p.z * Math.cos(ay)
+  const y1 = p.y * Math.cos(ax) - z1 * Math.sin(ax)
+  const z2 = p.y * Math.sin(ax) + z1 * Math.cos(ax)
+  const s = (z2 + 1) / 2 // 归一深度：0=背面 → 1=正面
+  return {
+    x: 32 + x1 * SPHERE_R,
+    y: 32 - y1 * SPHERE_R, // 画布 y 向下
+    z: z2,
+    r: R_MIN + s * R_SPAN,
+    o: 0.25 + s * 0.75,
+  }
+}
+
+function renderFrame() {
+  ay += VEL_Y
+  ax += VEL_X
+  // 背（z 小）先画，正面点盖在上层
+  dots.value = BASE.map(project).sort((a, b) => a.z - b.z)
+}
+
+function tick() {
+  renderFrame()
+  raf = requestAnimationFrame(tick)
+}
+
+onMounted(() => {
+  renderFrame()
+  if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) tick()
+})
+onUnmounted(() => cancelAnimationFrame(raf))
 </script>
 
 <template>
-  <!-- 动态地球 logo：渐变球面 + 两条纬向点环反向旋转（纯 CSS 动画） -->
+  <!-- 透明点阵球（无底徽），点色跟随主题 token：浅色主题墨黑点 / 深色主题浅白点 -->
   <svg class="globe" :width="size" :height="size" viewBox="0 0 64 64" fill="none" aria-hidden="true">
-    <defs>
-      <linearGradient :id="gid" x1="10" y1="6" x2="54" y2="58" gradientUnits="userSpaceOnUse">
-        <stop stop-color="var(--primary)" />
-        <stop offset="1" stop-color="var(--primary-hover)" />
-      </linearGradient>
-    </defs>
-
-    <!-- 球面与经纬网（静态，提供立体感） -->
-    <circle cx="32" cy="32" r="26" :fill="`url(#${gid})`" />
-    <ellipse cx="32" cy="32" rx="26" ry="10" stroke="rgba(255,255,255,0.28)" stroke-width="1.3" fill="none" />
-    <ellipse cx="32" cy="32" rx="11" ry="26" stroke="rgba(255,255,255,0.18)" stroke-width="1.3" fill="none" />
-
-    <!-- 纬向点环 A：赤道，正向旋转 -->
-    <g class="squash squash-a">
-      <g class="spin spin-a">
-        <circle cx="56" cy="32" r="2.4" fill="#fff" opacity="0.95" />
-        <circle cx="39.4" cy="54.8" r="1.8" fill="#fff" opacity="0.6" />
-        <circle cx="12.6" cy="46.1" r="2" fill="#fff" opacity="0.8" />
-        <circle cx="12.6" cy="17.9" r="1.6" fill="#fff" opacity="0.55" />
-        <circle cx="39.4" cy="9.2" r="1.9" fill="#fff" opacity="0.7" />
-      </g>
+    <g class="dots">
+      <circle v-for="(d, i) in dots" :key="i" :cx="d.x.toFixed(2)" :cy="d.y.toFixed(2)" :r="d.r.toFixed(2)" :opacity="d.o.toFixed(2)" />
     </g>
-
-    <!-- 纬向点环 B：南纬圈，反向旋转 -->
-    <g class="squash squash-b">
-      <g class="spin spin-b">
-        <circle cx="45" cy="44" r="1.9" fill="#fff" opacity="0.85" />
-        <circle cx="32" cy="57" r="1.5" fill="#fff" opacity="0.5" />
-        <circle cx="19" cy="44" r="1.8" fill="#fff" opacity="0.7" />
-        <circle cx="32" cy="31" r="1.4" fill="#fff" opacity="0.45" />
-      </g>
-    </g>
-
-    <!-- 静态高光点 -->
-    <circle cx="23" cy="20" r="3" fill="#fff" opacity="0.5" />
-    <circle cx="40" cy="16" r="1.7" fill="#fff" opacity="0.35" />
   </svg>
 </template>
 
 <style scoped>
-/* scale 把圆压成椭圆：点沿纬线椭圆轨道运动（绕纵轴旋转的投影） */
-.squash {
-  transform-box: view-box;
-  transform-origin: 32px 32px;
-}
-.squash-a {
-  transform: scale(1, 0.45);
-}
-.squash-b {
-  transform-box: view-box;
-  transform-origin: 32px 44px;
-  transform: scale(1, 0.5);
-}
-.spin {
-  transform-box: view-box;
-  animation: globe-spin 6s linear infinite;
-}
-.spin-a {
-  transform-origin: 32px 32px;
-}
-.spin-b {
-  transform-origin: 32px 44px;
-  animation: globe-spin-rev 9s linear infinite;
-}
-@keyframes globe-spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
-@keyframes globe-spin-rev {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(-360deg);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .spin-a,
-  .spin-b {
-    animation: none;
-  }
+.dots {
+  fill: var(--text);
 }
 </style>

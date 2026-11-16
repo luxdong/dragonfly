@@ -185,6 +185,11 @@ function fmtTime(ts: number) {
 .del {
   margin-left: auto;
   color: var(--danger);
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  font-size: 15px;
+  flex-shrink: 0;
 }
 .ph-body {
   flex: 1;

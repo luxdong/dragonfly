@@ -75,8 +75,6 @@ function statusColor(p: ConnectionProfile): string {
   <div v-if="appStore.sidebarCollapsed" class="mini-bar">
     <button class="mini-btn" :title="t('sidebar.expand')" @click="appStore.toggleSidebar()">»</button>
     <button class="mini-btn" :title="t('sidebar.new')" @click="openNew()">＋</button>
-    <div class="mini-spacer" />
-    <button class="mini-btn has-dot" :class="{ dot: appStore.updateInfo }" :title="t('sidebar.settings')" @click="router.push('/settings')">⚙</button>
   </div>
 
   <aside v-else class="sidebar">
@@ -85,10 +83,7 @@ function statusColor(p: ConnectionProfile): string {
         <GlobeLogo :size="28" />
         <span class="brand-name">{{ t('app.name') }}</span>
       </button>
-      <button class="btn btn-ghost btn-sm" :title="t('sidebar.collapse')" @click="appStore.toggleSidebar()">«</button>
-      <button class="btn btn-ghost btn-sm settings-btn" :title="t('sidebar.settings')" @click="router.push('/settings')">
-        ⚙<span v-if="appStore.updateInfo" class="red-dot" />
-      </button>
+      <button class="btn btn-ghost collapse-btn" :title="t('sidebar.collapse')" @click="appStore.toggleSidebar()">«</button>
     </div>
 
     <div class="toolbar">
@@ -150,24 +145,6 @@ function statusColor(p: ConnectionProfile): string {
   background: var(--panel-2);
   color: var(--primary);
 }
-.mini-btn.dot {
-  color: var(--warning);
-}
-.settings-btn {
-  position: relative;
-}
-.red-dot {
-  position: absolute;
-  top: 2px;
-  right: 2px;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--danger);
-}
-.mini-spacer {
-  flex: 1;
-}
 .sidebar {
   width: 264px;
   flex-shrink: 0;
@@ -210,6 +187,13 @@ function statusColor(p: ConnectionProfile): string {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.collapse-btn {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  font-size: 16px;
+  flex-shrink: 0;
 }
 .toolbar {
   padding: 4px 12px 10px;

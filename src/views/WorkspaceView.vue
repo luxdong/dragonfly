@@ -133,7 +133,7 @@ function toggleConnect() {
   <div class="workspace">
     <template v-if="connStore.profiles.length === 0">
       <div class="hero">
-        <GlobeLogo :size="128" />
+        <GlobeLogo :size="256" />
         <h1>{{ t('workspace.empty.title') }}</h1>
         <p>{{ t('workspace.empty.desc') }}</p>
         <button class="btn btn-primary" @click="appStore.openConnForm(null)">＋ {{ t('sidebar.new') }}</button>
@@ -142,7 +142,7 @@ function toggleConnect() {
     </template>
 
     <div v-else-if="!profile" class="hero">
-      <GlobeLogo :size="128" />
+      <GlobeLogo :size="256" />
       <h1>{{ t('workspace.empty.title') }}</h1>
       <p>{{ t('workspace.empty.hint') }}</p>
     </div>
