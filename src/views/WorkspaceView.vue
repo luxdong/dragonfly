@@ -6,7 +6,7 @@ import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
 import { useConnStore } from '../stores/connections'
 import Dialog from '../components/ui/Dialog.vue'
-import GlobeLogo from '../components/GlobeLogo.vue'
+import DragonflyLogo from '../components/DragonflyLogo.vue'
 import MessageList from '../components/MessageList.vue'
 import TopicCombo from '../components/TopicCombo.vue'
 import PublishBar from '../components/PublishBar.vue'
@@ -27,13 +27,13 @@ watch(
 )
 
 // ---- 左栏宽度（订阅 + 发布记录共用），持久化 ----
-const WIDTH_KEY = 'mqttxx.subsWidth'
+const WIDTH_KEY = 'dragonfly.subsWidth'
 const MIN_W = 220
 const MAX_W = 560
 const leftWidth = ref(clampWidth(Number(localStorage.getItem(WIDTH_KEY)) || 280))
 
 // ---- 左栏内订阅块高度（发布记录占剩余），持久化 ----
-const HEIGHT_KEY = 'mqttxx.subsHeight'
+const HEIGHT_KEY = 'dragonfly.subsHeight'
 const leftCol = ref<HTMLElement | null>(null)
 const subsHeight = ref(clampHeight(Number(localStorage.getItem(HEIGHT_KEY)) || 260))
 
@@ -133,7 +133,7 @@ function toggleConnect() {
   <div class="workspace">
     <template v-if="connStore.profiles.length === 0">
       <div class="hero">
-        <GlobeLogo :size="256" />
+        <DragonflyLogo :size="256" />
         <h1>{{ t('workspace.empty.title') }}</h1>
         <p>{{ t('workspace.empty.desc') }}</p>
         <button class="btn btn-primary" @click="appStore.openConnForm(null)">＋ {{ t('sidebar.new') }}</button>
@@ -142,7 +142,7 @@ function toggleConnect() {
     </template>
 
     <div v-else-if="!profile" class="hero">
-      <GlobeLogo :size="256" />
+      <DragonflyLogo :size="256" />
       <h1>{{ t('workspace.empty.title') }}</h1>
       <p>{{ t('workspace.empty.hint') }}</p>
     </div>

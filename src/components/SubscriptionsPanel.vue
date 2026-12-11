@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { PRIMARY } from '../colors'
 import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
-import { useConnStore } from '../stores/connections'
+import { useConnStore, SUB_DOT_ACTIVE, SUB_DOT_INACTIVE } from '../stores/connections'
+import { filtersOverlap } from '../mqttTopic'
+import type { Subscription } from '../types'
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -12,11 +13,25 @@ const connStore = useConnStore()
 const topic = ref('')
 const qos = ref(0)
 const adding = ref(false)
-const collapsed = ref(localStorage.getItem('mqttxx.subsCollapsed') === '1')
+const collapsed = ref(localStorage.getItem('dragonfly.subsCollapsed') === '1')
+
+/** 退订行的悬停说明：若仍有更具体的活跃订阅与之重叠，按 MQTT 并集投递，消息不会停 */
+function inactiveHint(s: Subscription): string {
+  const others = connStore.connSubs.filter(
+    (o) => o.active && o.id !== s.id && filtersOverlap(o.topic, s.topic),
+  )
+  const base = others.length
+    ? t('sub.offHintOverlapped', {
+        n: others.length,
+        names: others.slice(0, 2).map((o) => o.topic).join(', ') + (others.length > 2 ? ' …' : ''),
+      })
+    : t('sub.offHintSilent')
+  return base + '\n' + t('sub.clickToFilter')
+}
 
 function toggleCollapsed() {
   collapsed.value = !collapsed.value
-  localStorage.setItem('mqttxx.subsCollapsed', collapsed.value ? '1' : '0')
+  localStorage.setItem('dragonfly.subsCollapsed', collapsed.value ? '1' : '0')
 }
 
 async function add() {
@@ -37,14 +52,13 @@ function toggleFilter(topic: string) {
   connStore.toggleTopicFilter(connStore.activeId, topic)
 }
 
-async function remove(topicId: string, subTopic: string) {
+/** 彻底删除主题：仍在订阅时先退订（在线时同步 broker），再从订阅历史移除 */
+async function removeRecord(s: Subscription) {
   if (!connStore.activeId) return
-  if (!confirm(t('sub.unsubscribeConfirm'))) return
-  const sub = connStore.activeSubs.find((s) => s.id === topicId)
-  if (!sub) return
+  if (!confirm(t('sub.deleteRecordConfirm'))) return
   try {
-    await connStore.removeSubscription(connStore.activeId, sub)
-    void subTopic
+    if (s.active) await connStore.setSubscriptionActive(connStore.activeId, s, false)
+    await connStore.deleteSubscriptionRecord(s)
   } catch (e) {
     appStore.toast(String(e), 'error')
   }
@@ -56,7 +70,7 @@ async function remove(topicId: string, subTopic: string) {
     <div class="subs-head" @click="toggleCollapsed">
       <span class="arrow">{{ collapsed ? '▸' : '▾' }}</span>
       <span>{{ t('sub.title') }}</span>
-      <span class="badge">{{ connStore.activeSubs.length }}</span>
+      <span class="badge">{{ connStore.connSubs.filter((s) => s.active).length }}</span>
     </div>
     <div v-if="!collapsed" class="subs-add">
       <input
@@ -76,19 +90,25 @@ async function remove(topicId: string, subTopic: string) {
     </div>
     <div v-if="!collapsed" class="subs-list">
       <div
-        v-for="s in connStore.activeSubs"
+        v-for="s in connStore.connSubs"
         :key="s.id"
         class="sub-item"
-        :class="{ selected: s.topic === connStore.activeTopicFilter }"
-        :title="t('sub.clickToFilter')"
+        :class="{ selected: s.topic === connStore.activeTopicFilter, inactive: !s.active }"
+        :title="s.active ? t('sub.clickToFilter') : inactiveHint(s)"
         @click="toggleFilter(s.topic)"
       >
-        <span class="status-dot" :style="{ background: s.color || PRIMARY }" />
+        <span class="status-dot" :style="{ background: s.active ? SUB_DOT_ACTIVE : SUB_DOT_INACTIVE }" />
         <span class="sub-topic" :title="s.topic">{{ s.topic }}</span>
         <span class="badge">Q{{ s.qos }}</span>
-        <button class="btn btn-ghost btn-sm del" @click="remove(s.id, s.topic)">✕</button>
+        <button
+          class="btn btn-ghost btn-sm del"
+          :title="t('sub.deleteRecord')"
+          @click.stop="removeRecord(s)"
+        >
+          ✕
+        </button>
       </div>
-      <div v-if="connStore.activeSubs.length === 0" class="subs-empty">{{ t('sub.empty') }}</div>
+      <div v-if="connStore.connSubs.length === 0" class="subs-empty">{{ t('sub.empty') }}</div>
     </div>
   </div>
 </template>
@@ -159,6 +179,9 @@ async function remove(topicId: string, subTopic: string) {
 }
 .sub-item:hover .del {
   opacity: 1;
+}
+.sub-item.inactive .sub-topic {
+  color: var(--text-faint);
 }
 .sub-topic {
   flex: 1;

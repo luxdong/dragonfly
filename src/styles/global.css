@@ -1,10 +1,12 @@
 /* ------------------------------------------------- design tokens */
 :root {
   /* 品牌色与语义色 */
-  --primary: #06b17e;
-  --primary-hover: #04966b;
+  --primary: #2b7be6;
+  --primary-hover: #2364c4;
   --danger: #e02020;
   --warning: #e6a23c;
+  /* 匹配高亮（筛选关键词命中处，跟随主题） */
+  --highlight: color-mix(in srgb, var(--warning) 40%, transparent);
   /* 主色派生（引用 --panel/--border，随主题自动适配） */
   --primary-tint: color-mix(in srgb, var(--primary) 12%, transparent);
   --primary-tint-strong: color-mix(in srgb, var(--primary) 20%, transparent);

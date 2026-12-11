@@ -17,8 +17,14 @@ export interface ConnectionProfile {
   ssl: boolean
   sslInsecure: boolean
   ca: string
+  /** CA 证书原始文件名（编辑回显用） */
+  caName: string
   clientCert: string
+  /** 客户端证书原始文件名（编辑回显用） */
+  clientCertName: string
   clientKey: string
+  /** 客户端私钥原始文件名（编辑回显用） */
+  clientKeyName: string
   willTopic: string
   willPayload: string
   willQos: number
@@ -45,8 +51,11 @@ export interface ConnectionInput {
   protocolVersion?: number
   sslInsecure?: boolean
   ca?: string
+  caName?: string
   clientCert?: string
+  clientCertName?: string
   clientKey?: string
+  clientKeyName?: string
   willTopic?: string
   willPayload?: string
   willQos?: number
@@ -68,8 +77,11 @@ export interface Subscription {
   connectionId: string
   topic: string
   qos: number
+  /** 历史留档色（UI 已改为两态色，不再消费） */
   color: string
   createdAt: number
+  /** false = 已退订的历史记录，可一键重新订阅 */
+  active: boolean
 }
 
 export interface MessageRecord {
@@ -127,4 +139,20 @@ export interface ConnStatusEvent {
 export interface MessageBatchEvent {
   connectionId: string
   items: MessageRecord[]
+}
+
+/** 导出格式 */
+export type ExportFormat = 'jsonl' | 'json' | 'csv'
+
+/** 条件查询消息的结果（totalExact=false 时 total 触及计数上限，仅表示"至少这么多"） */
+export interface MessageSearchPage {
+  items: MessageRecord[]
+  total: number
+  totalExact: boolean
+}
+
+/** 导出结果；前端收到 null 表示用户取消了保存对话框 */
+export interface ExportResult {
+  path: string
+  count: number
 }

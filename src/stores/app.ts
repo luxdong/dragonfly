@@ -27,7 +27,7 @@ export const useAppStore = defineStore('app', {
       editing: null as ConnectionProfile | null,
     },
     /** 连接面板（侧栏）手动收起 */
-    sidebarCollapsed: localStorage.getItem('mqttxx.sidebarCollapsed') === '1',
+    sidebarCollapsed: localStorage.getItem('dragonfly.sidebarCollapsed') === '1',
     /** 当前应用版本（用于更新界面展示） */
     currentVersion: '',
     /** 可用的新版本（null = 无更新） */
@@ -36,7 +36,7 @@ export const useAppStore = defineStore('app', {
   actions: {
     toggleSidebar() {
       this.sidebarCollapsed = !this.sidebarCollapsed
-      localStorage.setItem('mqttxx.sidebarCollapsed', this.sidebarCollapsed ? '1' : '0')
+      localStorage.setItem('dragonfly.sidebarCollapsed', this.sidebarCollapsed ? '1' : '0')
     },
     /** 检查更新；silent=false 时弹结果提示（手动检查用） */
     async checkForUpdate(silent = true): Promise<UpdateInfo | null> {

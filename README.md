@@ -1,4 +1,4 @@
-# MQTTXX
+# Dragonfly
 
 MQTT 3.1.1 / 5.0 桌面客户端 —— 基于 **Tauri 2 + Vue 3 + Rust** 对 [MQTTX](./MQTTX-main) 的完全重构。
 
@@ -39,7 +39,7 @@ MQTT 3.1.1 / 5.0 桌面客户端 —— 基于 **Tauri 2 + Vue 3 + Rust** 对 [M
 - **连接生命周期在 Rust 侧**：断网时 rumqttc 自动重连；前端重连成功后按订阅列表自动恢复订阅（`auto_resub`）。
 - **消息洪峰不阻塞**：Rust 缓冲区攒批 → 单事务写入 → 一次性 emit，前端只做一次数组追加 + 虚拟渲染。
 - **TLS**：默认 rustls（证书校验）；支持粘贴 CA 证书（PEM）；自签名场景可勾选「跳过证书校验」（自定义 `ServerCertVerifier` 全接受）。
-- **数据目录**：`%APPDATA%/com.mqttxx.desktop/mqttxx.db`（SQLite，WAL 模式，`user_version` 迁移）。
+- **数据目录**：`%APPDATA%/com.dragonfly.desktop/dragonfly.db`（首启动自动从旧 `com.mqttxx.desktop/mqttxx.db` 迁移）（SQLite，WAL 模式，`user_version` 迁移）。
 
 ## 开发
 
@@ -56,10 +56,10 @@ npm run build        # 仅构建前端（vue-tsc 类型检查 + vite build）
 
 1. 升版本：改 `src-tauri/tauri.conf.json` 的 `version`（客户端以此与线上版本比较）
 2. 打包：`npm run tauri build`，产物在 `src-tauri/target/release/bundle/`（`nsis/…-setup.exe`、`msi/….msi`）
-3. 发版：到 GitHub 仓库 `luxdong/mqttxx` → **Releases** → 新建 Release：
+3. 发版：到 GitHub 仓库 `luxdong/dragonfly` → **Releases** → 新建 Release：
    - 标签填 `v<版本号>`（如 `v0.2.0`，客户端自动去掉 v 前缀比较）
    - 正文写更新日志（会显示在客户端更新卡片里）
-   - 上传 MSI 安装包（`MQTTXX_<版本号>_x64_en-US.msi`）。当前安装包是 perMachine MSI，升级时会弹 UAC；不要混用 NSIS，避免安装模式切换。
+   - 上传 MSI 安装包（`Dragonfly_<版本号>_x64_en-US.msi`）。当前安装包是 perMachine MSI，升级时会弹 UAC；不要混用 NSIS，避免安装模式切换。
 4. 客户端：每次启动自动检查（也可点击标题栏云朵手动检查），气泡内展示当前版本与目标版本；已是最新时不显示下载按钮；下载完成后自动提权安装并重启新版本。
 
 ## 当前范围（v0.1）

@@ -1,5 +1,5 @@
 //! 集成测试：
-//! 1. PEM 三证书解析（目录由环境变量 `MQTTXX_CERT_DIR` 提供，未设置则跳过）
+//! 1. PEM 三证书解析（目录由环境变量 `DRAGONFLY_CERT_DIR` 提供，未设置则跳过）
 //! 2. 对 broker.emqx.io 的真实回环测试（v4 / v5 / TLS / WS / WSS）
 //!
 //! 回环测试依赖外网，网络不可用时会失败——这是有意的验收信号。
@@ -20,8 +20,8 @@ fn unique_id(prefix: &str) -> String {
 #[test]
 fn tls_config_from_cert_dir() {
     // 证书目录只从环境变量读取，不在仓库中保存任何本地路径或证书内容
-    let Ok(dir) = std::env::var("MQTTXX_CERT_DIR") else {
-        eprintln!("skip: MQTTXX_CERT_DIR not set");
+    let Ok(dir) = std::env::var("DRAGONFLY_CERT_DIR") else {
+        eprintln!("skip: DRAGONFLY_CERT_DIR not set");
         return;
     };
     let dir = std::path::PathBuf::from(&dir);
@@ -34,36 +34,36 @@ fn tls_config_from_cert_dir() {
     let key = std::fs::read_to_string(dir.join("client-key.pem")).expect("read client-key.pem");
 
     // 三证书双向认证
-    let cfg = mqttxx_lib::mqtt_manager::build_tls_config(&ca, &cert, &key, false);
+    let cfg = dragonfly_lib::mqtt_manager::build_tls_config(&ca, &cert, &key, false);
     assert!(cfg.is_ok(), "mutual tls config failed: {:?}", cfg.err());
 
     // 仅 CA
     assert!(
-        mqttxx_lib::mqtt_manager::build_tls_config(&ca, "", "", false).is_ok(),
+        dragonfly_lib::mqtt_manager::build_tls_config(&ca, "", "", false).is_ok(),
         "CA-only config failed"
     );
 
     // 无 CA → 系统根证书
     assert!(
-        mqttxx_lib::mqtt_manager::build_tls_config("", "", "", false).is_ok(),
+        dragonfly_lib::mqtt_manager::build_tls_config("", "", "", false).is_ok(),
         "native-roots config failed"
     );
 
     // 跳过校验
     assert!(
-        mqttxx_lib::mqtt_manager::build_tls_config("", "", "", true).is_ok(),
+        dragonfly_lib::mqtt_manager::build_tls_config("", "", "", true).is_ok(),
         "insecure config failed"
     );
 
     // 无效 CA 内容必须报错，而不是静默通过
     assert!(
-        mqttxx_lib::mqtt_manager::build_tls_config("not a pem", "", "", false).is_err(),
+        dragonfly_lib::mqtt_manager::build_tls_config("not a pem", "", "", false).is_err(),
         "invalid CA must be rejected"
     );
 
     // 证书/私钥必须成对出现
     assert!(
-        mqttxx_lib::mqtt_manager::build_tls_config("", &cert, "", false).is_err(),
+        dragonfly_lib::mqtt_manager::build_tls_config("", &cert, "", false).is_err(),
         "cert without key must be rejected"
     );
 }
@@ -161,7 +161,7 @@ async fn v5_echo(mut opts: rumqttc::v5::MqttOptions) -> Result<(), String> {
 }
 
 fn tls_config_native() -> TlsConfiguration {
-    let config = mqttxx_lib::mqtt_manager::build_tls_config("", "", "", false)
+    let config = dragonfly_lib::mqtt_manager::build_tls_config("", "", "", false)
         .expect("native tls config");
     TlsConfiguration::Rustls(Arc::new(config))
 }
@@ -206,4 +206,65 @@ async fn echo_v4_wss() {
     opts.set_keep_alive(Duration::from_secs(30));
     opts.set_transport(Transport::wss_with_config(tls_config_native()));
     v4_echo(opts).await.expect("v4 wss echo");
+}
+
+/// [探针，默认忽略] 订阅→退订→发布→断言收不到该主题消息。
+/// 实测 broker.emqx.io（EMQX）约 20% 概率在回 UNSUBACK 之后仍把紧随的 PUBLISH
+/// 路由回来（UnsubAck 先于路由表生效）——这是 broker 侧竞态，本测试无法在 raw 层稳定转绿；
+/// 应用侧的回归由 mqtt_manager::tests::message_wanted_* 单测锁定（退订后入站消息按 live
+/// 订阅表过滤）。需要手动探测时：cargo test --test integration -- --ignored
+#[ignore = "broker-side race probe: EMQX UNSUBACK precedes routing effect"]
+async fn v4_unsubscribe_stops_delivery(opts: MqttOptions) -> Result<(), String> {
+    let topic = unique_id("mqttxx-unsub");
+    let payload = format!("after-unsub-{}", topic);
+
+    let (client, mut eventloop) = AsyncClient::new(opts, 64);
+    // 同一连接按序排队：SUBSCRIBE → UNSUBSCRIBE → PUBLISH，broker 按序处理后不应回投
+    client
+        .subscribe(&topic, QoS::AtLeastOnce)
+        .await
+        .map_err(|e| e.to_string())?;
+    client.unsubscribe(&topic).await.map_err(|e| e.to_string())?;
+    client
+        .publish(&topic, QoS::AtLeastOnce, false, payload.clone())
+        .await
+        .map_err(|e| e.to_string())?;
+
+    // 观察期：收到该主题 Publish = 红；10s 无任何报文（poll 超时）= 静默通过
+    let t0 = Instant::now();
+    let dbg = std::env::var("DFLY_SUB_DEBUG").is_ok();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if Instant::now() > deadline {
+            return Err("timeout: never observed SUBACK/UNSUBACK flow".into());
+        }
+        let ev = match tokio::time::timeout(Duration::from_secs(10), eventloop.poll()).await {
+            Ok(r) => r.map_err(|e| e.to_string())?,
+            Err(_) => return Ok(()), // 静默期到点，无消息送达 = 退订生效
+        };
+        match &ev {
+            Event::Incoming(Incoming::SubAck(_)) if dbg => {
+                eprintln!("[DEBUG-sub3] +{:?} SubAck", t0.elapsed())
+            }
+            Event::Incoming(Incoming::UnsubAck(_)) if dbg => {
+                eprintln!("[DEBUG-sub3] +{:?} UnsubAck", t0.elapsed())
+            }
+            _ => {}
+        }
+        if let Event::Incoming(Incoming::Publish(p)) = ev {
+            if p.topic == topic {
+                eprintln!("[DEBUG-sub3] +{:?} Publish(echo) payload_ok={}", t0.elapsed(), p.payload.as_ref() == payload.as_bytes());
+                return Err(format!("BUG: received publish on '{topic}' after unsubscribe"));
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unsubscribe_stops_delivery_v4_tcp() {
+    let mut opts = MqttOptions::new(unique_id("mqttxx-t"), HOST, 1883);
+    opts.set_keep_alive(Duration::from_secs(30));
+    if let Err(e) = v4_unsubscribe_stops_delivery(opts).await {
+        panic!("{e}");
+    }
 }

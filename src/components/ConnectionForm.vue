@@ -45,7 +45,7 @@ const form = reactive({
   willRetain: false,
   keepalive: 60,
   cleanSession: true,
-  connectTimeout: 30,
+  connectTimeout: 10,
   autoResub: true,
   description: '',
 })
@@ -59,7 +59,7 @@ const isTls = computed(() => form.protocol === 'mqtts' || form.protocol === 'wss
 const isWs = computed(() => form.protocol === 'ws' || form.protocol === 'wss')
 
 function randomClientId() {
-  return `mqttxx-${Math.random().toString(16).slice(2, 10)}`
+  return `dragonfly-${Math.random().toString(16).slice(2, 10)}`
 }
 
 watch(visible, (v) => {
@@ -78,11 +78,11 @@ watch(visible, (v) => {
       password: p.password ?? '',
       sslInsecure: p.sslInsecure,
       ca: p.ca,
+      caName: p.caName,
       clientCert: p.clientCert,
+      certName: p.clientCertName,
       clientKey: p.clientKey,
-      caName: p.ca ? 'certificate.pem' : '',
-      certName: p.clientCert ? 'certificate.pem' : '',
-      keyName: p.clientKey ? 'private.key' : '',
+      keyName: p.clientKeyName,
       protocolVersion: p.protocolVersion,
       willTopic: p.willTopic,
       willPayload: p.willPayload,
@@ -118,7 +118,7 @@ watch(visible, (v) => {
       willRetain: false,
       keepalive: 60,
       cleanSession: true,
-      connectTimeout: 30,
+      connectTimeout: 10,
       autoResub: true,
       description: '',
     })
@@ -196,15 +196,18 @@ async function save() {
       protocolVersion: form.protocolVersion,
       sslInsecure: form.sslInsecure,
       ca: form.ca,
+      caName: form.caName,
       clientCert: form.clientCert,
+      clientCertName: form.certName,
       clientKey: form.clientKey,
+      clientKeyName: form.keyName,
       willTopic: form.willTopic.trim(),
       willPayload: form.willPayload,
       willQos: form.willQos,
       willRetain: form.willRetain,
       keepalive: Number(form.keepalive) || 60,
       cleanSession: form.cleanSession,
-      connectTimeout: Number(form.connectTimeout) || 30,
+      connectTimeout: Number(form.connectTimeout) || 10,
       autoResub: form.autoResub,
       description: form.description,
     })
@@ -284,27 +287,37 @@ async function save() {
       </label>
       <div class="cert-row">
         <span class="cert-label">CA</span>
-        <span class="cert-name" :class="{ empty: !form.caName }">{{ form.caName || t('conn.form.noFile') }}</span>
+        <span class="cert-name" :class="{ empty: !form.caName && !form.ca }">{{
+          form.caName || (form.ca ? t('conn.form.unnamedFile') : t('conn.form.noFile'))
+        }}</span>
         <button class="btn btn-sm" :disabled="picking !== null" @click="pickFile('ca')">
           {{ t('conn.form.pickFile') }}
         </button>
-        <button v-if="form.caName" class="btn btn-sm btn-danger" @click="clearFile('ca')">{{ t('common.delete') }}</button>
+        <button v-if="form.ca" class="btn btn-sm btn-danger" @click="clearFile('ca')">{{ t('common.delete') }}</button>
       </div>
       <div class="cert-row">
         <span class="cert-label">{{ t('conn.form.clientCertFile') }}</span>
-        <span class="cert-name" :class="{ empty: !form.certName }">{{ form.certName || t('conn.form.noFile') }}</span>
+        <span class="cert-name" :class="{ empty: !form.certName && !form.clientCert }">{{
+          form.certName || (form.clientCert ? t('conn.form.unnamedFile') : t('conn.form.noFile'))
+        }}</span>
         <button class="btn btn-sm" :disabled="picking !== null" @click="pickFile('cert')">
           {{ t('conn.form.pickFile') }}
         </button>
-        <button v-if="form.certName" class="btn btn-sm btn-danger" @click="clearFile('cert')">{{ t('common.delete') }}</button>
+        <button v-if="form.clientCert" class="btn btn-sm btn-danger" @click="clearFile('cert')">
+          {{ t('common.delete') }}
+        </button>
       </div>
       <div class="cert-row">
         <span class="cert-label">{{ t('conn.form.clientKeyFile') }}</span>
-        <span class="cert-name" :class="{ empty: !form.keyName }">{{ form.keyName || t('conn.form.noFile') }}</span>
+        <span class="cert-name" :class="{ empty: !form.keyName && !form.clientKey }">{{
+          form.keyName || (form.clientKey ? t('conn.form.unnamedFile') : t('conn.form.noFile'))
+        }}</span>
         <button class="btn btn-sm" :disabled="picking !== null" @click="pickFile('key')">
           {{ t('conn.form.pickFile') }}
         </button>
-        <button v-if="form.keyName" class="btn btn-sm btn-danger" @click="clearFile('key')">{{ t('common.delete') }}</button>
+        <button v-if="form.clientKey" class="btn btn-sm btn-danger" @click="clearFile('key')">
+          {{ t('common.delete') }}
+        </button>
       </div>
       <div class="cert-hint">{{ t('conn.form.certHint') }}</div>
     </template>

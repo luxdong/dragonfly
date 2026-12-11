@@ -3,7 +3,7 @@
  * 修改数值时必须同步 `src/styles/global.css` 中对应的
  * --primary / --success / --warning / --danger / --idle。
  */
-export const PRIMARY = '#06b17e'
+export const PRIMARY = '#2b7be6'
 export const IDLE_COLOR = '#9aa4ad'
 
 /** 连接状态 → 颜色（连接列表圆点、工作区状态条共用） */

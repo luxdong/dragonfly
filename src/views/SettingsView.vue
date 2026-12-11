@@ -22,9 +22,13 @@ function setAutoResub(v: boolean) {
 </script>
 
 <template>
-  <div class="settings">
+  <div class="settings" :class="{ 'sb-collapsed': appStore.sidebarCollapsed }">
     <div class="s-head">
-      <button class="btn btn-ghost btn-sm" @click="router.back()">←</button>
+      <button class="back-btn" :title="t('common.back')" @click="router.back()">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M15 18l-6-6 6-6" />
+        </svg>
+      </button>
       <h2>{{ t('settings.title') }}</h2>
     </div>
 
@@ -89,13 +93,37 @@ function setAutoResub(v: boolean) {
   gap: 10px;
   margin-bottom: 16px;
 }
+.back-btn {
+  width: 36px;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  background: transparent;
+  border-radius: 50%;
+  cursor: pointer;
+  color: var(--text-dim);
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.back-btn:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
 .s-head h2 {
   font-size: 17px;
 }
 .section {
   padding: 6px 18px;
-  margin-bottom: 14px;
+  margin: 0 auto 14px;
   max-width: 640px;
+}
+/* 窗口居中补偿：抵消左侧侧栏（展开 264px / 收起 44px）造成的内容区偏移（各取一半） */
+.settings:not(.sb-collapsed) .section {
+  margin-left: max(0px, calc((100% - 640px) / 2 - 132px));
+}
+.settings.sb-collapsed .section {
+  margin-left: max(0px, calc((100% - 640px) / 2 - 22px));
 }
 .s-row {
   display: flex;

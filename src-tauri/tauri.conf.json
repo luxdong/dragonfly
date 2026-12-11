@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "MQTTXX",
-  "version": "0.1.8",
-  "identifier": "com.mqttxx.desktop",
+  "productName": "Dragonfly",
+  "version": "1.0.0",
+  "identifier": "com.dragonfly.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:5173",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "MQTTXX",
+        "title": "Dragonfly",
         "width": 1280,
         "height": 820,
         "minWidth": 940,

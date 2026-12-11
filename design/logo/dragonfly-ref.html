@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<!-- 蜻蜓飞行动画（俯视图）：页面与 SVG 均无背景填充，整体透明，可叠加到任意底图使用 -->
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>蜻蜓 · 飞行</title>
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: transparent;
+  }
+  body {
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    user-select: none;
+  }
+  svg {
+    width: min(92vmin, 760px);
+    aspect-ratio: 800 / 640;
+    height: auto;
+    display: block;
+    overflow: visible;
+  }
+  #dragonfly {
+    transform-box: fill-box;
+    transform-origin: 50% 45%;
+    animation: hover 7.5s ease-in-out infinite;
+    filter: drop-shadow(0 14px 18px rgba(0, 0, 0, 0.18));
+    will-change: transform;
+  }
+  @keyframes hover {
+    0%   { transform: translate(0, 26px) rotate(0.6deg) scale(1); }
+    30%  { transform: translate(-12px, 2px) rotate(-1.6deg) scale(1.006); }
+    55%  { transform: translate(4px, -22px) rotate(0.8deg) scale(0.996); }
+    78%  { transform: translate(14px, -6px) rotate(2.2deg) scale(1.008); }
+    100% { transform: translate(0, 26px) rotate(0.6deg) scale(1); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #dragonfly { animation: none; }
+  }
+</style>
+</head>
+<body>
+
+<svg viewBox="0 0 800 640" role="img" aria-label="俯视飞行的蜻蜓">
+  <defs>
+    <!-- 翅膜：透明带轻微虹彩 -->
+    <linearGradient id="wingGrad" x1="0" y1="0" x2="1" y2="0.3">
+      <stop offset="0" stop-color="#e2faf4" stop-opacity="0.50"/>
+      <stop offset="0.45" stop-color="#d3ecfb" stop-opacity="0.36"/>
+      <stop offset="0.78" stop-color="#e8def9" stop-opacity="0.25"/>
+      <stop offset="1" stop-color="#fdecce" stop-opacity="0.30"/>
+    </linearGradient>
+
+    <!-- 胸部：金属绿 -->
+    <linearGradient id="thoraxGrad2" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3fa17c"/>
+      <stop offset="0.45" stop-color="#23795f"/>
+      <stop offset="0.8" stop-color="#155346"/>
+      <stop offset="1" stop-color="#0c3b33"/>
+    </linearGradient>
+
+    <!-- 腹部：俯视圆柱体（中间亮、两侧暗） -->
+    <linearGradient id="abdoGrad3" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#123c49"/>
+      <stop offset="0.18" stop-color="#2a7286"/>
+      <stop offset="0.5" stop-color="#5fc0d3"/>
+      <stop offset="0.82" stop-color="#2a7286"/>
+      <stop offset="1" stop-color="#123c49"/>
+    </linearGradient>
+
+    <!-- 复眼：橄榄绿 -->
+    <radialGradient id="eyeGrad2" cx="0.34" cy="0.30" r="0.8">
+      <stop offset="0" stop-color="#cfe373"/>
+      <stop offset="0.35" stop-color="#88b551"/>
+      <stop offset="0.65" stop-color="#527f42"/>
+      <stop offset="0.9" stop-color="#2f5632"/>
+      <stop offset="1" stop-color="#1c3d29"/>
+    </radialGradient>
+
+    <!-- 前翅 -->
+    <g id="forewing">
+      <path d="M 0,0 C 55,-14 130,-20 190,-14 C 235,-9 262,0 268,8
+               C 262,18 228,26 180,27 C 120,27 50,18 0,6 Z"
+            fill="url(#wingGrad)" stroke="rgba(20,66,62,0.55)" stroke-width="1.2"/>
+      <path d="M 1,1 C 55,-10 130,-16 190,-10 C 230,-6 254,1 266,7"
+            fill="none" stroke="rgba(16,58,56,0.75)" stroke-width="2.2" stroke-linecap="round"/>
+      <path d="M 1,4 C 60,-4 135,-8 196,-3 C 226,0 248,6 260,10"
+            fill="none" stroke="rgba(22,76,72,0.45)" stroke-width="1.2"/>
+      <path d="M 2,7 C 55,3 125,3 185,7 C 218,9 242,14 254,16"
+            fill="none" stroke="rgba(22,76,72,0.40)" stroke-width="1.1"/>
+      <path d="M 3,9 C 50,12 115,17 170,20 C 205,21 230,22 246,21"
+            fill="none" stroke="rgba(22,76,72,0.35)" stroke-width="1"/>
+      <path d="M 125,-13 C 126,-4 125,5 121,22"
+            fill="none" stroke="rgba(22,76,72,0.28)" stroke-width="1"/>
+      <path d="M 8,3 C 65,-6 135,-6 200,-1"
+            fill="none" stroke="rgba(28,88,84,0.30)" stroke-width="0.9" stroke-dasharray="1.6 7"/>
+      <path d="M 8,6 C 60,5 125,8 190,12"
+            fill="none" stroke="rgba(28,88,84,0.26)" stroke-width="0.9" stroke-dasharray="1.6 8"/>
+      <path d="M 228,-8 L 246,-3.5 L 245,0.5 L 227,-4 Z" fill="rgba(18,70,64,0.55)"/>
+    </g>
+
+    <!-- 后翅：基部略宽、稍短 -->
+    <g id="hindwing">
+      <path d="M 0,0 C 45,-16 115,-22 170,-16 C 210,-11 232,-2 238,7
+               C 232,18 200,25 158,26 C 105,25 42,16 0,6 Z"
+            fill="url(#wingGrad)" stroke="rgba(20,66,62,0.55)" stroke-width="1.2"/>
+      <path d="M 1,1 C 48,-11 115,-18 170,-12 C 203,-8 222,-1 236,6"
+            fill="none" stroke="rgba(16,58,56,0.75)" stroke-width="2.2" stroke-linecap="round"/>
+      <path d="M 1,4 C 52,-4 120,-8 176,-4 C 202,-1 220,4 231,8"
+            fill="none" stroke="rgba(22,76,72,0.45)" stroke-width="1.2"/>
+      <path d="M 2,7 C 48,3 110,4 165,8 C 194,10 215,14 226,16"
+            fill="none" stroke="rgba(22,76,72,0.40)" stroke-width="1.1"/>
+      <path d="M 3,9 C 44,12 100,17 150,20 C 180,21 202,21 216,19"
+            fill="none" stroke="rgba(22,76,72,0.35)" stroke-width="1"/>
+      <path d="M 110,-15 C 111,-5 110,4 106,21"
+            fill="none" stroke="rgba(22,76,72,0.28)" stroke-width="1"/>
+      <path d="M 8,3 C 58,-6 120,-6 178,-2"
+            fill="none" stroke="rgba(28,88,84,0.30)" stroke-width="0.9" stroke-dasharray="1.6 7"/>
+      <path d="M 8,6 C 52,5 112,9 170,14"
+            fill="none" stroke="rgba(28,88,84,0.26)" stroke-width="0.9" stroke-dasharray="1.6 8"/>
+      <path d="M 200,-9 L 218,-4.5 L 217,-1 L 199,-5.5 Z" fill="rgba(18,70,64,0.55)"/>
+    </g>
+  </defs>
+
+  <g id="dragonfly">
+    <g transform="translate(0,-18)">
+
+      <!-- ======== 后翅 ======== -->
+      <g transform="translate(435,288) rotate(24)">
+        <g>
+          <animateTransform attributeName="transform" type="scale"
+            values="1 1; 1 0.7; 1 1" dur="0.4s" begin="-0.07s" repeatCount="indefinite"
+            calcMode="spline" keySplines="0.45 0 0.55 1; 0.45 0 0.55 1"/>
+          <g>
+            <animateTransform attributeName="transform" type="rotate"
+              values="0; -6; 0" dur="0.4s" begin="-0.07s" repeatCount="indefinite"
+              calcMode="spline" keySplines="0.45 0 0.55 1; 0.45 0 0.55 1"/>
+            <use href="#hindwing"/>
+          </g>
+        </g>
+      </g>
+      <g transform="translate(365,288) scale(-1,1) rotate(24)">
+        <g>
+          <animateTransform attributeName="transform" type="scale"
+            values="1 1; 1 0.7; 1 1" dur="0.4s" begin="-0.07s" repeatCount="indefinite"
+            calcMode="spline" keySplines="0.45 0 0.55 1; 0.45 0 0.55 1"/>
+          <g>
+            <animateTransform attributeName="transform" type="rotate"
+              values="0; -6; 0" dur="0.4s" begin="-0.07s" repeatCount="indefinite"
+              calcMode="spline" keySplines="0.45 0 0.55 1; 0.45 0 0.55 1"/>
+            <use href="#hindwing"/>
+          </g>
+        </g>
+      </g>
+
+      <!-- ======== 前翅 ======== -->
+      <g transform="translate(432,252) rotate(12)">
+        <g>
+          <animateTransform attributeName="transform" type="scale"
+            values="1 1; 1 0.7; 1 1" dur="0.4s" begin="0s" repeatCount="indefinite"
+            calcMode="spline" keySplines="0.45 0 0.55 1; 0.45 0 0.55 1"/>
+          <g>
+            <animateTransform attributeName="transform" type="rotate"
+              values="0; -6; 0" dur="0.4s" begin="0s" repeatCount="indefinite"
+              calcMode="spline" keySplines="0.45 0 0.55 1; 0.45 0 0.55 1"/>
+            <use href="#forewing"/>
+          </g>
+        </g>
+      </g>
+      <g transform="translate(368,252) scale(-1,1) rotate(12)">
+        <g>
+          <animateTransform attributeName="transform" type="scale"
+            values="1 1; 1 0.7; 1 1" dur="0.4s" begin="0s" repeatCount="indefinite"
+            calcMode="spline" keySplines="0.45 0 0.55 1; 0.45 0 0.55 1"/>
+          <g>
+            <animateTransform attributeName="transform" type="rotate"
+              values="0; -6; 0" dur="0.4s" begin="0s" repeatCount="indefinite"
+              calcMode="spline" keySplines="0.45 0 0.55 1; 0.45 0 0.55 1"/>
+            <use href="#forewing"/>
+          </g>
+        </g>
+      </g>
+
+      <!-- ======== 身体（俯视，覆盖翅根） ======== -->
+      <g id="body">
+        <!-- 收起的足 -->
+        <g stroke="#16241f" stroke-width="1.8" stroke-linecap="round" fill="none" opacity="0.8">
+          <path d="M 421,258 C 427,253 432,251 437,252"/>
+          <path d="M 424,272 C 431,268 437,267 441,269"/>
+          <path d="M 423,286 C 430,284 436,285 440,289"/>
+          <path d="M 379,258 C 373,253 368,251 363,252"/>
+          <path d="M 376,272 C 369,268 363,267 359,269"/>
+          <path d="M 377,286 C 370,284 364,285 360,289"/>
+        </g>
+
+        <!-- 腹部 -->
+        <path d="M 387,298
+                 C 385,340 388,382 391,430
+                 C 393,468 396,498 398,517
+                 C 399,523 400,526 400,528
+                 C 401,526 402,523 402,517
+                 C 404,498 407,468 409,430
+                 C 412,382 415,340 413,298 Z"
+              fill="url(#abdoGrad3)" stroke="rgba(4,28,32,0.70)" stroke-width="1.2"/>
+        <!-- 背中线高光 -->
+        <path d="M 400,306 C 399,360 398,420 399,470 C 399,495 399,512 400,520"
+              fill="none" stroke="rgba(210,255,255,0.35)" stroke-width="1.6" stroke-linecap="round"/>
+        <!-- 腹节环缝 -->
+        <path d="M 385.5,318 Q 400,322 414.5,318 M 385,338 Q 400,342 415,338
+                 M 385.5,358 Q 400,362 414.5,358 M 386.5,378 Q 400,382 413.5,378
+                 M 388,398 Q 400,402 412,398 M 389.5,418 Q 400,422 410.5,418
+                 M 391,438 Q 400,442 409,438 M 392.5,458 Q 400,461 407.5,458
+                 M 394,478 Q 400,481 406,478 M 396,498 Q 400,500 404,498
+                 M 397,512 Q 400,514 403,512"
+              fill="none" stroke="#071c22" stroke-width="2.6" opacity="0.55" stroke-linecap="round"/>
+        <!-- 环缝后的淡色反光 -->
+        <path d="M 386,321 Q 400,325 414,321 M 385.5,341 Q 400,345 414.5,341
+                 M 386,361 Q 400,365 414,361 M 387,381 Q 400,385 413,381
+                 M 388.5,401 Q 400,405 411.5,401 M 390,421 Q 400,425 410,421
+                 M 391.5,441 Q 400,445 408.5,441 M 393,461 Q 400,464 407,461
+                 M 394.5,481 Q 400,484 405.5,481 M 396.5,501 Q 400,503 403.5,501"
+              fill="none" stroke="rgba(190,245,255,0.28)" stroke-width="1"/>
+        <!-- 尾须 -->
+        <path d="M 398,525 L 396,539 M 402,525 L 404,539"
+              stroke="#0c2b30" stroke-width="2.2" stroke-linecap="round" fill="none"/>
+
+        <!-- 胸部 -->
+        <ellipse cx="400" cy="272" rx="29" ry="40"
+                 fill="url(#thoraxGrad2)" stroke="rgba(4,28,24,0.75)" stroke-width="1.3"/>
+        <path d="M 400,236 L 400,304"
+              fill="none" stroke="rgba(5,32,27,0.45)" stroke-width="5" stroke-linecap="round"/>
+        <ellipse cx="391" cy="252" rx="7" ry="17" fill="#ffffff" opacity="0.09"/>
+        <ellipse cx="409" cy="272" rx="8" ry="18" fill="#04241f" opacity="0.12"/>
+        <path d="M 382,302 Q 400,318 418,302"
+              fill="none" stroke="rgba(4,26,22,0.35)" stroke-width="4" stroke-linecap="round"/>
+
+        <!-- 翅根关节 -->
+        <ellipse cx="431" cy="253" rx="6.5" ry="3" transform="rotate(12 431 253)" fill="#07231d" opacity="0.9"/>
+        <ellipse cx="369" cy="253" rx="6.5" ry="3" transform="rotate(-12 369 253)" fill="#07231d" opacity="0.9"/>
+        <ellipse cx="434" cy="289" rx="6.5" ry="3" transform="rotate(24 434 289)" fill="#07231d" opacity="0.9"/>
+        <ellipse cx="366" cy="289" rx="6.5" ry="3" transform="rotate(-24 366 289)" fill="#07231d" opacity="0.9"/>
+
+        <!-- 头部 -->
+        <ellipse cx="400" cy="213" rx="26" ry="19"
+                 fill="#164a42" stroke="rgba(8,42,40,0.60)" stroke-width="1"/>
+        <ellipse cx="385" cy="205" rx="20" ry="23"
+                 fill="url(#eyeGrad2)" stroke="rgba(3,22,15,0.65)" stroke-width="1.2"/>
+        <ellipse cx="415" cy="205" rx="20" ry="23"
+                 fill="url(#eyeGrad2)" stroke="rgba(3,22,15,0.65)" stroke-width="1.2"/>
+        <ellipse cx="378" cy="196" rx="3.5" ry="5" transform="rotate(-20 378 196)" fill="#ffffff" opacity="0.6"/>
+        <ellipse cx="422" cy="196" rx="3.5" ry="5" transform="rotate(20 422 196)" fill="#ffffff" opacity="0.6"/>
+        <circle cx="394" cy="224" r="1.5" fill="#12332c"/>
+        <circle cx="400" cy="221" r="1.5" fill="#12332c"/>
+        <circle cx="406" cy="224" r="1.5" fill="#12332c"/>
+        <ellipse cx="400" cy="231" rx="8.5" ry="4.5"
+                 fill="#1b5c4f" stroke="rgba(8,42,40,0.5)" stroke-width="0.8"/>
+        <path d="M 392,187 C 388,182 385,179 383,175 M 408,187 C 412,182 415,179 417,175"
+              stroke="#10261f" stroke-width="1.4" fill="none" opacity="0.9" stroke-linecap="round"/>
+        <circle cx="383" cy="175" r="1.2" fill="#10261f" opacity="0.9"/>
+        <circle cx="417" cy="175" r="1.2" fill="#10261f" opacity="0.9"/>
+      </g>
+
+    </g>
+  </g>
+</svg>
+
+<script>
+  const svg = document.querySelector('svg');
+  if (svg && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    svg.pauseAnimations();
+  }
+</script>
+</body>
+</html>

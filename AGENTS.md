@@ -4,7 +4,7 @@
 
 ## 项目概览
 
-MQTTXX 是一个 MQTT 3.1.1 / 5.0 桌面客户端：**Tauri 2 + Vue 3 + Rust**。
+Dragonfly（蜻蜓）是一个 MQTT 3.1.1 / 5.0 桌面客户端：**Tauri 2 + Vue 3 + Rust**。
 
 - 前端：Vue 3 `<script setup>` + TypeScript + Pinia + vue-router，Vite 构建
 - 后端：Rust（tokio），rumqttc 负责 MQTT，rusqlite（bundled SQLite）负责持久化
@@ -69,7 +69,7 @@ cargo run --example db_dump   # 只读打印本地数据库版本与表结构
 - 颜色、圆角、阴影等使用 `src/styles/global.css` 中的 CSS 变量（`var(--panel)`、`var(--primary)` 等），不要写死颜色；暗色主题通过 `document.documentElement.dataset.theme` 切换。
 - 所有用户可见文案走 `useI18n().t('key')`，**同时在 `zh` 和 `en` 两个字典中添加 key**；插值格式为 `t('update.newFound', { v })` 对应文案里的 `{v}`。
 - 新增后端调用：先在 `src/types.ts` 定义/复用类型，再在 `src/api.ts` 添加封装，组件和 store 不直接 `invoke`。
-- 组件的持久化 UI 偏好使用 `localStorage`，key 以 `mqttxx.` 开头（如 `mqttxx.sidebarCollapsed`）；业务设置走 SQLite（`settings_get` / `settings_set`）。
+- 组件的持久化 UI 偏好使用 `localStorage`，key 以 `dragonfly.` 开头（如 `dragonfly.sidebarCollapsed`）；业务设置走 SQLite（`settings_get` / `settings_set`）。
 - 消息列表必须继续使用 `VirtualList`（定高虚拟滚动）。修改消息渲染时保持 `itemHeight` 固定，不要改成一次性渲染全量数组。
 - 路由使用 hash history：`/workspace`、`/workspace/:id`、`/settings`。
 
@@ -84,7 +84,7 @@ cargo run --example db_dump   # 只读打印本地数据库版本与表结构
 
 ## 数据库与迁移
 
-- 数据目录：`%APPDATA%/com.mqttxx.desktop/mqttxx.db`（WAL）。
+- 数据目录：`%APPDATA%/com.dragonfly.desktop/dragonfly.db`（WAL；首启动自动从旧 `com.mqttxx.desktop/mqttxx.db` 迁移）。
 - 当前 `user_version = 4`。表：`connections`、`subscriptions`、`messages`、`settings`、`publish_history`。
 - **新增字段/表的完整步骤**（缺一不可）：
   1. 更新 `SCHEMA_LATEST`（新库直接建到最新结构）
@@ -119,14 +119,14 @@ cargo run --example db_dump   # 只读打印本地数据库版本与表结构
 - 前端没有单测框架，也没有 ESLint/Prettier 配置；提交前至少跑 `npm run build`（含 `vue-tsc`）。
 - Rust 侧至少 `cargo check`；涉及核心逻辑时跑 `cargo test`。
 - `src-tauri/tests/integration.rs` 包含：
-  - TLS 三证书解析测试：仅当设置环境变量 `MQTTXX_CERT_DIR`（目录内含 `ca-cert.pem`、`client-cert.pem`、`client-key.pem`）时执行，否则跳过
+  - TLS 三证书解析测试：仅当设置环境变量 `DRAGONFLY_CERT_DIR`（目录内含 `ca-cert.pem`、`client-cert.pem`、`client-key.pem`）时执行，否则跳过
   - 对 `broker.emqx.io` 的真实回环测试（v4/v5/TCP/TLS/WS/WSS），依赖外网，失败是有效验收信号
 - **禁止**在仓库中提交任何证书、私钥、token 或本机绝对路径。
 
 ## 发布与版本
 
 - 版本号唯一来源是 `src-tauri/tauri.conf.json` 的 `version`；`package.json` 的 version 不参与更新比较。
-- 更新源当前是 **GitHub Releases**（`updater.rs` 中的 `luxdong/mqttxx`）。
+- 更新源当前是 **GitHub Releases**（`updater.rs` 中的 `luxdong/dragonfly`）。
 - 安装包仅支持 Windows：优先 `.msi`（现有安装均为 perMachine MSI，升级需 UAC），没有 MSI 时回退 NSIS `-setup.exe`；安装由 PowerShell 辅助脚本提权/等待并重启新版本。
 - 发版流程：升 `tauri.conf.json` 版本 → `npm run tauri build` → 创建 tag 为 `v<版本号>` 的 Release 并上传安装包。
 

@@ -7,7 +7,7 @@ import { useAppStore } from '../stores/app'
 import { useConnStore } from '../stores/connections'
 import type { ConnectionProfile } from '../types'
 import Dropdown from './ui/Dropdown.vue'
-import GlobeLogo from './GlobeLogo.vue'
+import DragonflyLogo from './DragonflyLogo.vue'
 
 const router = useRouter()
 const { t } = useI18n()
@@ -80,7 +80,7 @@ function statusColor(p: ConnectionProfile): string {
   <aside v-else class="sidebar">
     <div class="brand">
       <button class="brand-home" :title="t('sidebar.home')" @click="router.push('/workspace')">
-        <GlobeLogo :size="28" />
+        <DragonflyLogo :size="28" />
         <span class="brand-name">{{ t('app.name') }}</span>
       </button>
       <button class="btn btn-ghost collapse-btn" :title="t('sidebar.collapse')" @click="appStore.toggleSidebar()">«</button>

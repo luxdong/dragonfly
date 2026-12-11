@@ -9,7 +9,7 @@ const { t } = useI18n()
 const appStore = useAppStore()
 const connStore = useConnStore()
 
-const COLLAPSE_KEY = 'mqttxx.phCollapsed'
+const COLLAPSE_KEY = 'dragonfly.phCollapsed'
 const collapsed = ref(localStorage.getItem(COLLAPSE_KEY) === '1')
 const search = ref('')
 /** 收起的 topic 分组 */

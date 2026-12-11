@@ -16,7 +16,7 @@ watch(
 )
 
 // ---- payload 高度：顶缘把手拖拽调节，全局持久化 ----
-const PUB_H_KEY = 'mqttxx.pubPayloadHeight'
+const PUB_H_KEY = 'dragonfly.pubPayloadHeight'
 const MIN_PAYLOAD_H = 72
 const MIN_LIST_H = 160 // 消息列表至少保留的高度
 // 0 = 未调过，保持默认 4 行

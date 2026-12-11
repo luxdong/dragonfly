@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    mqttxx_lib::run()
+    dragonfly_lib::run()
 }

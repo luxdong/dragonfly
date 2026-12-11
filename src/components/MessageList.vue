@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { IDLE_COLOR } from '../colors'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from '../i18n'
+import { topicMatch } from '../mqttTopic'
 import { useAppStore } from '../stores/app'
-import { useConnStore } from '../stores/connections'
-import type { MessageRecord } from '../types'
+import { useConnStore, SUB_DOT_ACTIVE, SUB_DOT_INACTIVE } from '../stores/connections'
+import type { ExportFormat, MessageRecord } from '../types'
 import MessageDetail from './MessageDetail.vue'
 import VirtualList from './VirtualList.vue'
 
@@ -12,10 +12,11 @@ const { t } = useI18n()
 const appStore = useAppStore()
 const connStore = useConnStore()
 
-const search = ref('')
 const selected = ref<MessageRecord | null>(null)
 const detailVisible = ref(false)
 const atTop = ref(false)
+const exportOpen = ref(false)
+const timeOpen = ref(false)
 interface VirtualListHandle {
   scrollToBottom: () => void
   scrollBy: (delta: number) => void
@@ -24,23 +25,48 @@ const listRef = ref<VirtualListHandle | null>(null)
 
 const ITEM_HEIGHT = 96
 
-const filtered = computed(() => {
-  const q = search.value.trim().toLowerCase()
-  const filter = connStore.activeTopicFilter
-  const all = connStore.activeMessages
-  return all.filter((m) => {
-    if (filter && !topicMatch(filter, m.topic)) return false
-    if (!q) return true
-    return m.topic.toLowerCase().includes(q) || m.payload.toLowerCase().includes(q)
-  })
+const filterActive = computed(() => connStore.filterActive)
+const searchState = computed(() => connStore.activeSearch)
+const listItems = computed(() => (filterActive.value ? searchState.value?.results ?? [] : connStore.activeMessages))
+const total = computed(() => connStore.activeCount)
+const countExact = computed(() => connStore.activeCountExact)
+const topicQ = computed(() => searchState.value?.topic.trim() ?? '')
+const payloadQ = computed(() => searchState.value?.payload.trim() ?? '')
+/** 时间范围筛选是否生效（按钮高亮依据） */
+const timeActive = computed(() => {
+  const s = searchState.value
+  return !!s && (s.fromTs !== 0 || s.toTs !== 0)
 })
+const loading = computed(() => connStore.loadingHistory || connStore.loadingSearch)
+
+// 筛选输入框（条件存在 store，切换连接时由 store 清空）
+const topicText = computed({
+  get: () => searchState.value?.topic ?? '',
+  set: (v: string) => {
+    if (connStore.activeId) connStore.setFilterText(connStore.activeId, { topic: v })
+  },
+})
+const payloadText = computed({
+  get: () => searchState.value?.payload ?? '',
+  set: (v: string) => {
+    if (connStore.activeId) connStore.setFilterText(connStore.activeId, { payload: v })
+  },
+})
+
+const liveHasEarlier = computed(() =>
+  connStore.activeId ? connStore.hasEarlier[connStore.activeId] ?? false : false,
+)
+const hasEarlier = computed(() =>
+  filterActive.value ? searchState.value?.hasEarlier ?? false : liveHasEarlier.value,
+)
+
+// 无筛选时导出按钮也不能误禁：内存为 0 但库里还有更早消息时仍允许导出
+const exportDisabled = computed(() => (filterActive.value ? total.value === 0 : total.value === 0 && !liveHasEarlier.value))
 
 function clearFilter() {
   const id = connStore.activeId
   if (id) connStore.clearTopicFilter(id)
 }
-
-const hasEarlier = computed(() => connStore.activeId ? connStore.hasEarlier[connStore.activeId] ?? false : false)
 
 function openDetail(m: MessageRecord) {
   selected.value = m
@@ -53,34 +79,26 @@ function fmtTime(ts: number) {
   return d.toLocaleTimeString('zh-CN', { hour12: false }) + '.' + ms
 }
 
-function subColor(topic: string): string | null {
-  for (const s of connStore.activeSubs) {
-    if (topicMatch(s.topic, topic)) return s.color
+/** 两态色：绿 = 匹配任一活跃订阅（含通配符），灰 = 不在订阅范围（含已退订主题的历史消息） */
+function subColor(topic: string): string {
+  for (const s of connStore.connSubs) {
+    if (s.active && topicMatch(s.topic, topic)) return SUB_DOT_ACTIVE
   }
-  return null
-}
-
-function topicMatch(filter: string, topic: string): boolean {
-  if (filter === '#' || filter === '') return true
-  const fs = filter.split('/')
-  const ts = topic.split('/')
-  for (let i = 0; i < fs.length; i++) {
-    if (fs[i] === '#') return true
-    if (fs[i] === '+') continue
-    if (fs[i] !== ts[i]) return false
-  }
-  return fs.length === ts.length
+  return SUB_DOT_INACTIVE
 }
 
 async function loadEarlier() {
   const id = connStore.activeId
   if (!id) return
-  const arr = connStore.messages[id] ?? []
-  const first = arr[0]
-  const beforeCount = arr.length
-  await connStore.loadHistory(id, first?.ts)
+  const before = filterActive.value
+    ? searchState.value?.results?.[0]?.ts
+    : connStore.messages[id]?.[0]?.ts
+  if (before === undefined) return
+  const beforeCount = listItems.value.length
+  if (filterActive.value) await connStore.loadSearchEarlier(id)
+  else await connStore.loadHistory(id, before)
   // prepend 后保持视口锚点
-  const delta = ((connStore.messages[id]?.length ?? 0) - beforeCount) * ITEM_HEIGHT
+  const delta = (listItems.value.length - beforeCount) * ITEM_HEIGHT
   if (delta > 0) listRef.value?.scrollBy(delta)
 }
 
@@ -95,32 +113,171 @@ async function clearAll() {
     appStore.toast(String(e), 'error')
   }
 }
+
+// ---------------------------------------------------------------- 匹配高亮
+
+interface Seg {
+  text: string
+  hit: boolean
+}
+
+/** 把 text 按 query 的所有出现位置（不区分大小写）切成命中/未命中片段 */
+function highlight(text: string, query: string): Seg[] {
+  if (!query) return [{ text, hit: false }]
+  const segs: Seg[] = []
+  const lower = text.toLowerCase()
+  const lq = query.toLowerCase()
+  let from = 0
+  for (;;) {
+    const idx = lower.indexOf(lq, from)
+    if (idx === -1) break
+    if (idx > from) segs.push({ text: text.slice(from, idx), hit: false })
+    segs.push({ text: text.slice(idx, idx + lq.length), hit: true })
+    from = idx + lq.length
+  }
+  if (from < text.length) segs.push({ text: text.slice(from), hit: false })
+  return segs
+}
+
+/** 气泡 payload 两行 clamp 的可见长度量级：超过即必然被裁掉 */
+const PAYLOAD_SNIPPET_LEN = 200
+/** 片段中命中点之前保留的字符数：保证 <mark> 落在第一行可见 */
+const PAYLOAD_SNIPPET_BEFORE = 40
+
+/**
+ * 气泡 payload 预览。有筛选词且 payload 超长时（典型：一整行压缩 JSON），
+ * 命中点深处会被两行 clamp 裁掉、看不到高亮，改为围绕首个命中截取片段展示。
+ */
+function displayPayload(m: MessageRecord, q: string): string {
+  const short = m.payloadBinary ? `[binary] ${m.payload.slice(0, 80)}…` : m.payload
+  if (!q) return short
+  // 筛选匹配的是完整 payload（binary 亦以完整文本入库），从完整文本找首个命中
+  const full = m.payloadBinary ? `[binary] ${m.payload}` : m.payload
+  if (full.length <= PAYLOAD_SNIPPET_LEN) return full
+  const idx = full.toLowerCase().indexOf(q.toLowerCase())
+  if (idx === -1) return short
+  const start = Math.max(0, idx - PAYLOAD_SNIPPET_BEFORE)
+  const end = Math.min(full.length, start + PAYLOAD_SNIPPET_LEN)
+  return (start > 0 ? '…' : '') + full.slice(start, end) + (end < full.length ? '…' : '')
+}
+
+// ---------------------------------------------------------------- 时间范围筛选
+
+/** Unix 毫秒 → datetime-local 值（本地时区，秒精度）；0 = 空串 */
+function msToInput(ts: number): string {
+  if (!ts) return ''
+  const d = new Date(ts)
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+}
+
+/**
+ * datetime-local 是分段编辑控件，输入框不绑 :value（Vue 每次重渲染都会把 :value
+ * 强制回写 DOM，即使 prop 未变——新消息上报触发重渲染时，已选/编辑中的时间会被
+ * 旧值抹掉，表现为"时间筛选框被重置"）。改为面板打开时命令式写入 DOM：
+ * Vue 不管理该值，重渲染与分段编辑都不会被打断，关闭重开再从 store 重取。
+ */
+const fromInput = ref<HTMLInputElement | null>(null)
+const toInput = ref<HTMLInputElement | null>(null)
+
+watch(timeOpen, async (open) => {
+  if (!open) return
+  await nextTick()
+  if (fromInput.value) fromInput.value.value = msToInput(searchState.value?.fromTs ?? 0)
+  if (toInput.value) toInput.value.value = msToInput(searchState.value?.toTs ?? 0)
+})
+
+function toggleTimePanel() {
+  timeOpen.value = !timeOpen.value
+}
+
+function onTimeChange(which: 'from' | 'to', e: Event) {
+  const id = connStore.activeId
+  if (!id) return
+  const v = (e.target as HTMLInputElement).value
+  // 空值可能是分段编辑的中间态，忽略之（避免把已设好的时间抹掉）；清除走"清除"按钮
+  if (!v) return
+  const ms = new Date(v).getTime()
+  if (Number.isNaN(ms)) return
+  connStore.setFilterTime(id, which === 'from' ? { from: ms } : { to: ms })
+}
+
+function clearTime() {
+  const id = connStore.activeId
+  if (id) connStore.setFilterTime(id, { from: 0, to: 0 })
+  timeOpen.value = false
+}
+
+// ---------------------------------------------------------------- 导出
+
+async function doExport(format: ExportFormat) {
+  exportOpen.value = false
+  const id = connStore.activeId
+  if (!id) return
+  await connStore.exportMessages(id, format)
+}
 </script>
 
 <template>
   <div class="msglist">
     <div class="msg-head">
       <span class="title">{{ t('msg.title') }}</span>
-      <span class="badge">{{ t('msg.count', { n: filtered.length }) }}</span>
+      <span class="badge">{{ countExact ? t('msg.count', { n: total }) : t('msg.countPlus', { n: total }) }}</span>
       <div v-if="connStore.activeTopicFilter" class="filter-chip" :title="connStore.activeTopicFilter">
         <span class="filter-topic">{{ connStore.activeTopicFilter }}</span>
         <button class="chip-x" @click="clearFilter">✕</button>
       </div>
-      <input v-model="search" class="field-input search" :placeholder="t('common.search')" />
+      <input v-model="topicText" class="field-input f-topic" :placeholder="t('msg.filterTopic')" />
+      <input v-model="payloadText" class="field-input f-payload" :placeholder="t('msg.filterPayload')" />
+      <div class="time-wrap">
+        <button
+          class="btn btn-sm"
+          :class="{ 'time-active': timeActive }"
+          :title="t('msg.filterTime')"
+          @click="toggleTimePanel"
+        >
+          {{ t('msg.time') }}
+        </button>
+        <div v-if="timeOpen" class="export-backdrop" @click="timeOpen = false"></div>
+        <div v-if="timeOpen" class="time-menu">
+          <label class="time-row">
+            <span>{{ t('msg.timeFrom') }}</span>
+            <input ref="fromInput" type="datetime-local" step="1" class="field-input" @change="onTimeChange('from', $event)" />
+          </label>
+          <label class="time-row">
+            <span>{{ t('msg.timeTo') }}</span>
+            <input ref="toInput" type="datetime-local" step="1" class="field-input" @change="onTimeChange('to', $event)" />
+          </label>
+          <button class="btn btn-sm time-clear" :disabled="!timeActive" @click="clearTime">
+            {{ t('msg.timeClear') }}
+          </button>
+        </div>
+      </div>
+      <div class="export-wrap">
+        <button class="btn btn-sm" :disabled="exportDisabled" @click="exportOpen = !exportOpen">
+          {{ t('msg.export') }}
+        </button>
+        <div v-if="exportOpen" class="export-backdrop" @click="exportOpen = false"></div>
+        <div v-if="exportOpen" class="export-menu">
+          <button class="menu-item" @click="doExport('jsonl')">{{ t('msg.exportJsonl') }}</button>
+          <button class="menu-item" @click="doExport('json')">{{ t('msg.exportJson') }}</button>
+          <button class="menu-item" @click="doExport('csv')">{{ t('msg.exportCsv') }}</button>
+        </div>
+      </div>
       <button class="btn btn-sm" @click="listRef?.scrollToBottom()">⤓</button>
       <button class="btn btn-sm btn-danger" @click="clearAll">{{ t('msg.clear') }}</button>
     </div>
 
     <div class="msg-body">
-      <div v-if="atTop && hasEarlier && !search" class="load-earlier">
-        <button class="btn btn-sm" :disabled="connStore.loadingHistory" @click="loadEarlier">
+      <div v-if="atTop && hasEarlier" class="load-earlier">
+        <button class="btn btn-sm" :disabled="loading" @click="loadEarlier">
           {{ t('msg.loadEarlier') }}
         </button>
       </div>
       <VirtualList
-        v-if="filtered.length > 0"
+        v-if="listItems.length > 0"
         ref="listRef"
-        :items="filtered"
+        :items="listItems"
         :item-height="ITEM_HEIGHT"
         :item-key="(m: MessageRecord) => m.id"
         @top="(v) => (atTop = v)"
@@ -129,19 +286,29 @@ async function clearAll() {
           <div class="chat-item" :class="item.direction === 0 ? 'in' : 'out'">
             <div class="bubble" @click="openDetail(item)">
               <div class="bubble-head">
-                <span class="dot" :style="{ background: subColor(item.topic) ?? IDLE_COLOR }" />
-                <span class="b-topic" :title="item.topic">{{ item.topic }}</span>
+                <span class="dot" :style="{ background: subColor(item.topic) }" />
+                <span class="b-topic" :title="item.topic"
+                  ><template v-for="(seg, i) in highlight(item.topic, topicQ)" :key="i"
+                    ><mark v-if="seg.hit" class="hl">{{ seg.text }}</mark
+                    ><template v-else>{{ seg.text }}</template></template
+                  ></span
+                >
                 <span class="badge">Q{{ item.qos }}</span>
                 <span v-if="item.retain" class="badge retain">R</span>
                 <span class="b-dir">{{ item.direction === 0 ? '↓' : '↑' }}</span>
                 <span class="b-time">{{ fmtTime(item.ts) }}</span>
               </div>
-              <div class="b-payload">{{ item.payloadBinary ? `[binary] ${item.payload.slice(0, 80)}…` : item.payload }}</div>
+              <div class="b-payload"
+                ><template v-for="(seg, i) in highlight(displayPayload(item, payloadQ), payloadQ)" :key="i"
+                  ><mark v-if="seg.hit" class="hl">{{ seg.text }}</mark
+                  ><template v-else>{{ seg.text }}</template></template
+                ></div
+              >
             </div>
           </div>
         </template>
       </VirtualList>
-      <div v-else class="empty">{{ t('msg.empty') }}</div>
+      <div v-else class="empty">{{ filterActive ? t('msg.noMatch') : t('msg.empty') }}</div>
     </div>
 
     <MessageDetail v-model="detailVisible" :message="selected" />
@@ -190,11 +357,95 @@ async function clearAll() {
   padding: 0 2px;
   font-size: 11px;
 }
-.search {
-  flex: 1;
-  max-width: 260px;
-  margin-left: auto;
+.f-topic,
+.f-payload {
+  width: 150px;
+  flex-shrink: 0;
   font-size: 12px;
+}
+.f-topic {
+  margin-left: auto;
+}
+.export-wrap {
+  position: relative;
+}
+/* 时间范围筛选 */
+.time-wrap {
+  position: relative;
+}
+.time-active {
+  color: var(--primary);
+  border-color: var(--primary-border);
+  background: var(--primary-tint);
+}
+.time-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 10;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 280px;
+}
+.time-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.time-row .field-input {
+  flex: 1;
+  font-size: 12px;
+}
+.time-clear {
+  align-self: flex-end;
+}
+.export-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9;
+}
+.export-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 10;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  min-width: 150px;
+}
+.menu-item {
+  border: none;
+  background: transparent;
+  text-align: left;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--text);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.menu-item:hover {
+  background: var(--panel-2);
+}
+mark.hl {
+  background: var(--highlight);
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 1px;
 }
 .msg-body {
   flex: 1;

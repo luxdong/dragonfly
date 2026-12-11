@@ -7,8 +7,11 @@ import type {
   ConnectionInput,
   ConnectionProfile,
   DownloadProgress,
+  ExportFormat,
+  ExportResult,
   MessageBatchEvent,
   MessageRecord,
+  MessageSearchPage,
   PublishRecord,
   Subscription,
   UpdateInfo,
@@ -20,8 +23,10 @@ export const api = {
   connectionDelete: (id: string) => invoke<void>('connection_delete', { id }),
 
   subscriptionList: (connectionId: string) => invoke<Subscription[]>('subscription_list', { connectionId }),
-  subscriptionAdd: (connectionId: string, topic: string, qos: number, color: string) =>
-    invoke<Subscription>('subscription_add', { connectionId, topic, qos, color }),
+  subscriptionAdd: (connectionId: string, topic: string, qos: number) =>
+    invoke<Subscription>('subscription_add', { connectionId, topic, qos }),
+  subscriptionSetActive: (id: string, active: boolean, qos?: number) =>
+    invoke<void>('subscription_set_active', { id, active, qos: qos ?? null }),
   subscriptionDelete: (id: string) => invoke<void>('subscription_delete', { id }),
 
   connect: (id: string) => invoke<void>('connect', { id }),
@@ -36,6 +41,44 @@ export const api = {
   messageList: (connectionId: string, before?: number, limit?: number) =>
     invoke<MessageRecord[]>('message_list', { connectionId, before: before ?? null, limit: limit ?? 200 }),
   messageClear: (connectionId: string) => invoke<void>('message_clear', { connectionId }),
+
+  /** 条件查询消息：chip 通配符 + topic/payload 子串 + 时间范围，条件间 AND，空串/0 条件不参与 */
+  messageSearch: (
+    connectionId: string,
+    filter: { topicPattern?: string; topicLike?: string; payloadLike?: string; fromTs?: number; toTs?: number },
+    before?: number,
+    limit?: number,
+  ) =>
+    invoke<MessageSearchPage>('message_search', {
+      connectionId,
+      topicPattern: filter.topicPattern || null,
+      topicLike: filter.topicLike || null,
+      payloadLike: filter.payloadLike || null,
+      fromTs: filter.fromTs || null,
+      toTs: filter.toTs || null,
+      before: before ?? null,
+      limit: limit ?? 200,
+    }),
+
+  /** 按当前筛选条件导出消息；返回 null 表示用户取消了保存对话框 */
+  exportMessages: (args: {
+    connectionId: string
+    topicPattern?: string
+    topicLike?: string
+    payloadLike?: string
+    fromTs?: number
+    toTs?: number
+    format: ExportFormat
+  }) =>
+    invoke<ExportResult | null>('export_messages', {
+      connectionId: args.connectionId,
+      topicPattern: args.topicPattern || null,
+      topicLike: args.topicLike || null,
+      payloadLike: args.payloadLike || null,
+      fromTs: args.fromTs || null,
+      toTs: args.toTs || null,
+      format: args.format,
+    }),
 
   pickCertFile: () => invoke<CertPick | null>('pick_cert_file'),
 

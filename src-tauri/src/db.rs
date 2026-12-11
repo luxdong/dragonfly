@@ -12,7 +12,7 @@ pub fn now_ms() -> i64 {
 
 // ---------------------------------------------------------------- schema
 
-/// 最新建表语句（新库直接建到最新版并标记 user_version = 2）
+/// 最新建表语句（新库直接建到最新版并标记 user_version = 7）
 const SCHEMA_LATEST: &str = r#"
 CREATE TABLE IF NOT EXISTS connections (
   id TEXT PRIMARY KEY,
@@ -30,13 +30,16 @@ CREATE TABLE IF NOT EXISTS connections (
   ca TEXT NOT NULL DEFAULT '',
   client_cert TEXT NOT NULL DEFAULT '',
   client_key TEXT NOT NULL DEFAULT '',
+  ca_name TEXT NOT NULL DEFAULT '',
+  client_cert_name TEXT NOT NULL DEFAULT '',
+  client_key_name TEXT NOT NULL DEFAULT '',
   will_topic TEXT NOT NULL DEFAULT '',
   will_payload TEXT NOT NULL DEFAULT '',
   will_qos INTEGER NOT NULL DEFAULT 0,
   will_retain INTEGER NOT NULL DEFAULT 0,
   keepalive INTEGER NOT NULL DEFAULT 60,
   clean_session INTEGER NOT NULL DEFAULT 1,
-  connect_timeout INTEGER NOT NULL DEFAULT 30,
+  connect_timeout INTEGER NOT NULL DEFAULT 10,
   auto_resub INTEGER NOT NULL DEFAULT 1,
   description TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
@@ -48,7 +51,8 @@ CREATE TABLE IF NOT EXISTS subscriptions (
   topic TEXT NOT NULL,
   qos INTEGER NOT NULL DEFAULT 0,
   color TEXT NOT NULL DEFAULT '',
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_subscriptions_conn ON subscriptions(connection_id);
 CREATE TABLE IF NOT EXISTS messages (
@@ -111,10 +115,31 @@ const MIGRATE_V4: &str = r#"
 ALTER TABLE publish_history ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
 "#;
 
+/// v4 → v5：连接超时默认 30s → 10s。黑洞网络（SYN/CONNACK 无应答）下单次重连
+/// 尝试不再烧满 30s（对齐 MQTTX 的 connectTimeout=10）；仅调整仍为旧默认值的行
+const MIGRATE_V5: &str = r#"
+UPDATE connections SET connect_timeout = 10 WHERE connect_timeout = 30;
+"#;
+
+/// v5 → v6：订阅记录两态化。取消订阅不再删行（active=0 保留为历史，
+/// 重订阅激活），连接时只自动重订阅 active=1 的行
+const MIGRATE_V6: &str = r#"
+ALTER TABLE subscriptions ADD COLUMN active INTEGER NOT NULL DEFAULT 1;
+"#;
+
+/// v6 → v7：连接证书补充原始文件名（编辑表单回显用；此前只存内容，
+/// 重新编辑时文件名只能显示占位名）
+const MIGRATE_V7: &str = r#"
+ALTER TABLE connections ADD COLUMN ca_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE connections ADD COLUMN client_cert_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE connections ADD COLUMN client_key_name TEXT NOT NULL DEFAULT '';
+"#;
+
 pub fn open(path: &std::path::Path) -> Result<Connection, rusqlite::Error> {
     let conn = Connection::open(path)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
+    register_topic_match(&conn)?;
     migrate(&conn)?;
     Ok(conn)
 }
@@ -124,22 +149,46 @@ fn migrate(conn: &Connection) -> Result<(), rusqlite::Error> {
     match version {
         0 => {
             conn.execute_batch(SCHEMA_LATEST)?;
-            conn.pragma_update(None, "user_version", 4)?;
+            conn.pragma_update(None, "user_version", 7)?;
         }
         1 => {
             conn.execute_batch(MIGRATE_V2)?;
             conn.execute_batch(MIGRATE_V3)?;
             conn.execute_batch(MIGRATE_V4)?;
-            conn.pragma_update(None, "user_version", 4)?;
+            conn.execute_batch(MIGRATE_V5)?;
+            conn.execute_batch(MIGRATE_V6)?;
+            conn.execute_batch(MIGRATE_V7)?;
+            conn.pragma_update(None, "user_version", 7)?;
         }
         2 => {
             conn.execute_batch(MIGRATE_V3)?;
             conn.execute_batch(MIGRATE_V4)?;
-            conn.pragma_update(None, "user_version", 4)?;
+            conn.execute_batch(MIGRATE_V5)?;
+            conn.execute_batch(MIGRATE_V6)?;
+            conn.execute_batch(MIGRATE_V7)?;
+            conn.pragma_update(None, "user_version", 7)?;
         }
         3 => {
             conn.execute_batch(MIGRATE_V4)?;
-            conn.pragma_update(None, "user_version", 4)?;
+            conn.execute_batch(MIGRATE_V5)?;
+            conn.execute_batch(MIGRATE_V6)?;
+            conn.execute_batch(MIGRATE_V7)?;
+            conn.pragma_update(None, "user_version", 7)?;
+        }
+        4 => {
+            conn.execute_batch(MIGRATE_V5)?;
+            conn.execute_batch(MIGRATE_V6)?;
+            conn.execute_batch(MIGRATE_V7)?;
+            conn.pragma_update(None, "user_version", 7)?;
+        }
+        5 => {
+            conn.execute_batch(MIGRATE_V6)?;
+            conn.execute_batch(MIGRATE_V7)?;
+            conn.pragma_update(None, "user_version", 7)?;
+        }
+        6 => {
+            conn.execute_batch(MIGRATE_V7)?;
+            conn.pragma_update(None, "user_version", 7)?;
         }
         _ => {}
     }
@@ -172,10 +221,16 @@ pub struct ConnectionProfile {
     pub ssl_insecure: bool,
     /// CA 证书 PEM 内容（可选，空则用系统根证书）
     pub ca: String,
+    /// CA 证书原始文件名（编辑表单回显用）
+    pub ca_name: String,
     /// 客户端证书 PEM 内容（双向认证，可选）
     pub client_cert: String,
+    /// 客户端证书原始文件名（编辑表单回显用）
+    pub client_cert_name: String,
     /// 客户端私钥 PEM 内容（双向认证，可选）
     pub client_key: String,
+    /// 客户端私钥原始文件名（编辑表单回显用）
+    pub client_key_name: String,
     pub will_topic: String,
     pub will_payload: String,
     pub will_qos: u8,
@@ -210,8 +265,11 @@ pub struct ConnectionInput {
     pub protocol_version: Option<u8>,
     pub ssl_insecure: Option<bool>,
     pub ca: Option<String>,
+    pub ca_name: Option<String>,
     pub client_cert: Option<String>,
+    pub client_cert_name: Option<String>,
     pub client_key: Option<String>,
+    pub client_key_name: Option<String>,
     pub will_topic: Option<String>,
     pub will_payload: Option<String>,
     pub will_qos: Option<u8>,
@@ -232,6 +290,8 @@ pub struct Subscription {
     pub qos: u8,
     pub color: String,
     pub created_at: i64,
+    /// false = 已退订的历史记录（保留供一键重订阅），连接时只重订阅 true 的行
+    pub active: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -265,7 +325,8 @@ pub struct PublishRecord {
 // ---------------------------------------------------------------- connections
 
 const CONN_COLS: &str = "id, name, client_id, host, port, username, password, protocol, ws_path, \
-protocol_version, ssl, ssl_insecure, ca, client_cert, client_key, will_topic, will_payload, will_qos, will_retain, \
+protocol_version, ssl, ssl_insecure, ca, ca_name, client_cert, client_cert_name, client_key, client_key_name, \
+will_topic, will_payload, will_qos, will_retain, \
 keepalive, clean_session, connect_timeout, auto_resub, description, created_at, updated_at";
 
 fn connection_from_row(row: &rusqlite::Row) -> rusqlite::Result<ConnectionProfile> {
@@ -283,19 +344,22 @@ fn connection_from_row(row: &rusqlite::Row) -> rusqlite::Result<ConnectionProfil
         ssl: row.get::<_, i64>(10)? != 0,
         ssl_insecure: row.get::<_, i64>(11)? != 0,
         ca: row.get(12)?,
-        client_cert: row.get(13)?,
-        client_key: row.get(14)?,
-        will_topic: row.get(15)?,
-        will_payload: row.get(16)?,
-        will_qos: row.get::<_, i64>(17)? as u8,
-        will_retain: row.get::<_, i64>(18)? != 0,
-        keepalive: row.get::<_, i64>(19)? as u32,
-        clean_session: row.get::<_, i64>(20)? != 0,
-        connect_timeout: row.get::<_, i64>(21)? as u64,
-        auto_resub: row.get::<_, i64>(22)? != 0,
-        description: row.get(23)?,
-        created_at: row.get(24)?,
-        updated_at: row.get(25)?,
+        ca_name: row.get(13)?,
+        client_cert: row.get(14)?,
+        client_cert_name: row.get(15)?,
+        client_key: row.get(16)?,
+        client_key_name: row.get(17)?,
+        will_topic: row.get(18)?,
+        will_payload: row.get(19)?,
+        will_qos: row.get::<_, i64>(20)? as u8,
+        will_retain: row.get::<_, i64>(21)? != 0,
+        keepalive: row.get::<_, i64>(22)? as u32,
+        clean_session: row.get::<_, i64>(23)? != 0,
+        connect_timeout: row.get::<_, i64>(24)? as u64,
+        auto_resub: row.get::<_, i64>(25)? != 0,
+        description: row.get(26)?,
+        created_at: row.get(27)?,
+        updated_at: row.get(28)?,
     })
 }
 
@@ -315,7 +379,7 @@ pub fn get_connection(conn: &Connection, id: &str) -> Result<Option<ConnectionPr
 }
 
 pub fn gen_client_id() -> String {
-    format!("mqttxx-{}", &uuid::Uuid::new_v4().simple().to_string()[..12])
+    format!("dragonfly-{}", &uuid::Uuid::new_v4().simple().to_string()[..12])
 }
 
 pub fn save_connection(conn: &Connection, input: ConnectionInput) -> Result<ConnectionProfile, rusqlite::Error> {
@@ -330,9 +394,10 @@ pub fn save_connection(conn: &Connection, input: ConnectionInput) -> Result<Conn
         Some(id) => {
             conn.execute(
                 "UPDATE connections SET name=?2, client_id=?3, host=?4, port=?5, username=?6, password=?7, \
-                 protocol=?8, ws_path=?9, protocol_version=?10, ssl=?11, ssl_insecure=?12, ca=?13, \
-                 client_cert=?14, client_key=?15, will_topic=?16, will_payload=?17, will_qos=?18, will_retain=?19, \
-                 keepalive=?20, clean_session=?21, connect_timeout=?22, auto_resub=?23, description=?24, updated_at=?25 \
+                 protocol=?8, ws_path=?9, protocol_version=?10, ssl=?11, ssl_insecure=?12, ca=?13, ca_name=?14, \
+                 client_cert=?15, client_cert_name=?16, client_key=?17, client_key_name=?18, \
+                 will_topic=?19, will_payload=?20, will_qos=?21, will_retain=?22, \
+                 keepalive=?23, clean_session=?24, connect_timeout=?25, auto_resub=?26, description=?27, updated_at=?28 \
                  WHERE id=?1",
                 params![
                     id,
@@ -348,8 +413,11 @@ pub fn save_connection(conn: &Connection, input: ConnectionInput) -> Result<Conn
                     ssl as i64,
                     input.ssl_insecure.unwrap_or(false) as i64,
                     input.ca.unwrap_or_default(),
+                    input.ca_name.unwrap_or_default(),
                     input.client_cert.unwrap_or_default(),
+                    input.client_cert_name.unwrap_or_default(),
                     input.client_key.unwrap_or_default(),
+                    input.client_key_name.unwrap_or_default(),
                     input.will_topic.unwrap_or_default(),
                     input.will_payload.unwrap_or_default(),
                     input.will_qos.unwrap_or(0) as i64,
@@ -369,9 +437,10 @@ pub fn save_connection(conn: &Connection, input: ConnectionInput) -> Result<Conn
             let id = uuid::Uuid::new_v4().to_string();
             conn.execute(
                 "INSERT INTO connections (id, name, client_id, host, port, username, password, protocol, ws_path, \
-                 protocol_version, ssl, ssl_insecure, ca, client_cert, client_key, will_topic, will_payload, will_qos, will_retain, \
+                 protocol_version, ssl, ssl_insecure, ca, ca_name, client_cert, client_cert_name, client_key, client_key_name, \
+                 will_topic, will_payload, will_qos, will_retain, \
                  keepalive, clean_session, connect_timeout, auto_resub, description, created_at, updated_at) \
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26)",
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29)",
                 params![
                     id,
                     input.name,
@@ -386,8 +455,11 @@ pub fn save_connection(conn: &Connection, input: ConnectionInput) -> Result<Conn
                     ssl as i64,
                     input.ssl_insecure.unwrap_or(false) as i64,
                     input.ca.unwrap_or_default(),
+                    input.ca_name.unwrap_or_default(),
                     input.client_cert.unwrap_or_default(),
+                    input.client_cert_name.unwrap_or_default(),
                     input.client_key.unwrap_or_default(),
+                    input.client_key_name.unwrap_or_default(),
                     input.will_topic.unwrap_or_default(),
                     input.will_payload.unwrap_or_default(),
                     input.will_qos.unwrap_or(0) as i64,
@@ -416,9 +488,10 @@ pub fn delete_connection(conn: &Connection, id: &str) -> Result<(), rusqlite::Er
 
 // ---------------------------------------------------------------- subscriptions
 
+/// 返回活跃 + 历史全部记录；活跃在前、各按创建序
 pub fn list_subscriptions(conn: &Connection, connection_id: &str) -> Result<Vec<Subscription>, rusqlite::Error> {
     let mut stmt = conn.prepare(
-        "SELECT id, connection_id, topic, qos, color, created_at FROM subscriptions WHERE connection_id = ?1 ORDER BY created_at ASC",
+        "SELECT id, connection_id, topic, qos, color, created_at, active FROM subscriptions WHERE connection_id = ?1 ORDER BY active DESC, created_at ASC",
     )?;
     let rows = stmt.query_map(params![connection_id], |row| {
         Ok(Subscription {
@@ -428,6 +501,7 @@ pub fn list_subscriptions(conn: &Connection, connection_id: &str) -> Result<Vec<
             qos: row.get::<_, i64>(3)? as u8,
             color: row.get(4)?,
             created_at: row.get(5)?,
+            active: row.get::<_, i64>(6)? != 0,
         })
     })?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -438,23 +512,42 @@ pub fn add_subscription(
     connection_id: &str,
     topic: &str,
     qos: u8,
-    color: &str,
 ) -> Result<Subscription, rusqlite::Error> {
     let sub = Subscription {
         id: uuid::Uuid::new_v4().to_string(),
         connection_id: connection_id.to_string(),
         topic: topic.to_string(),
         qos,
-        color: color.to_string(),
+        color: String::new(),
         created_at: now_ms(),
+        active: true,
     };
     conn.execute(
-        "INSERT INTO subscriptions (id, connection_id, topic, qos, color, created_at) VALUES (?1,?2,?3,?4,?5,?6)",
-        params![sub.id, sub.connection_id, sub.topic, sub.qos as i64, sub.color, sub.created_at],
+        "INSERT INTO subscriptions (id, connection_id, topic, qos, color, created_at, active) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+        params![sub.id, sub.connection_id, sub.topic, sub.qos as i64, sub.color, sub.created_at, sub.active as i64],
     )?;
     Ok(sub)
 }
 
+/// 切换订阅记录的活跃态：退订（false）保留行与 QoS 作为历史；激活（true）恢复订阅。
+/// qos 提供时同时覆盖（输入框对历史记录重新订阅用）
+pub fn set_subscription_active(
+    conn: &Connection,
+    id: &str,
+    active: bool,
+    qos: Option<u8>,
+) -> Result<(), rusqlite::Error> {
+    match qos {
+        Some(q) => conn.execute(
+            "UPDATE subscriptions SET active = ?1, qos = ?2 WHERE id = ?3",
+            params![active as i64, q as i64, id],
+        ),
+        None => conn.execute("UPDATE subscriptions SET active = ?1 WHERE id = ?2", params![active as i64, id]),
+    }?;
+    Ok(())
+}
+
+/// 彻底删除订阅记录（仅历史记录提供入口）
 pub fn delete_subscription(conn: &Connection, id: &str) -> Result<(), rusqlite::Error> {
     conn.execute("DELETE FROM subscriptions WHERE id = ?1", params![id])?;
     Ok(())
@@ -487,6 +580,20 @@ pub fn insert_messages(conn: &Connection, messages: &mut [MessageRecord]) -> Res
     Ok(())
 }
 
+fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRecord> {
+    Ok(MessageRecord {
+        id: row.get(0)?,
+        connection_id: row.get(1)?,
+        direction: row.get::<_, i64>(2)? as u8,
+        topic: row.get(3)?,
+        qos: row.get::<_, i64>(4)? as u8,
+        retain: row.get::<_, i64>(5)? != 0,
+        payload: row.get(6)?,
+        payload_binary: row.get::<_, i64>(7)? != 0,
+        ts: row.get(8)?,
+    })
+}
+
 pub fn list_messages(
     conn: &Connection,
     connection_id: &str,
@@ -497,25 +604,220 @@ pub fn list_messages(
         "SELECT id, connection_id, direction, topic, qos, retain, payload, payload_binary, ts FROM messages \
          WHERE connection_id = ?1 AND (?2 IS NULL OR ts < ?2) ORDER BY ts DESC, id DESC LIMIT ?3",
     )?;
-    let rows = stmt.query_map(params![connection_id, before, limit], |row| {
-        Ok(MessageRecord {
-            id: row.get(0)?,
-            connection_id: row.get(1)?,
-            direction: row.get::<_, i64>(2)? as u8,
-            topic: row.get(3)?,
-            qos: row.get::<_, i64>(4)? as u8,
-            retain: row.get::<_, i64>(5)? != 0,
-            payload: row.get(6)?,
-            payload_binary: row.get::<_, i64>(7)? != 0,
-            ts: row.get(8)?,
-        })
-    })?;
+    let rows = stmt.query_map(params![connection_id, before, limit], message_from_row)?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
 pub fn clear_messages(conn: &Connection, connection_id: &str) -> Result<(), rusqlite::Error> {
     conn.execute("DELETE FROM messages WHERE connection_id = ?1", params![connection_id])?;
     Ok(())
+}
+
+// ---------------------------------------------------------------- message search / export
+
+/// MQTT 通配符匹配，与前端 `MessageList.vue` 的 `topicMatch` 规则一致：
+/// 空 pattern 或单独 `#` 全匹配；`#` 匹配剩余所有层级；`+` 匹配恰好一个层级。
+/// LIKE 表达不了“`+` 不跨 `/`”，故注册成 SQL 标量函数供筛选与导出共用。
+pub fn topic_match(pattern: &str, topic: &str) -> bool {
+    if pattern == "#" || pattern.is_empty() {
+        return true;
+    }
+    let fs: Vec<&str> = pattern.split('/').collect();
+    let ts: Vec<&str> = topic.split('/').collect();
+    for (i, f) in fs.iter().enumerate() {
+        if *f == "#" {
+            return true;
+        }
+        if *f == "+" {
+            continue;
+        }
+        if ts.get(i) != Some(f) {
+            return false;
+        }
+    }
+    fs.len() == ts.len()
+}
+
+pub fn register_topic_match(conn: &Connection) -> Result<(), rusqlite::Error> {
+    use rusqlite::functions::FunctionFlags;
+    conn.create_scalar_function(
+        "topic_match",
+        2,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            let pattern: Option<String> = ctx.get(0)?;
+            let topic: Option<String> = ctx.get(1)?;
+            Ok(topic_match(
+                pattern.as_deref().unwrap_or(""),
+                topic.as_deref().unwrap_or(""),
+            ))
+        },
+    )
+}
+
+/// 消息筛选条件：查询与导出共用，保证“所见即所得”。
+/// 各条件之间 AND，空串/0 条件不参与过滤。
+pub struct MessageFilter {
+    pub connection_id: String,
+    /// MQTT 通配符模式（订阅面板 chip），空串不过滤
+    pub topic_pattern: String,
+    /// topic 子串（SQLite LIKE，ASCII 不区分大小写），空串不过滤
+    pub topic_sub: String,
+    /// payload 子串（SQLite LIKE，ASCII 不区分大小写），空串不过滤
+    pub payload_sub: String,
+    /// 开始时间（Unix 毫秒，0 = 不限；双端均含）
+    pub from_ts: i64,
+    /// 结束时间（Unix 毫秒，0 = 不限；双端均含）
+    pub to_ts: i64,
+}
+
+impl MessageFilter {
+    pub fn new(
+        connection_id: String,
+        topic_pattern: Option<String>,
+        topic_sub: Option<String>,
+        payload_sub: Option<String>,
+    ) -> Self {
+        Self {
+            connection_id,
+            topic_pattern: topic_pattern.unwrap_or_default().trim().to_string(),
+            topic_sub: topic_sub.unwrap_or_default().trim().to_string(),
+            payload_sub: payload_sub.unwrap_or_default().trim().to_string(),
+            from_ts: 0,
+            to_ts: 0,
+        }
+    }
+
+    /// 设置时间范围（毫秒时间戳；None/0 = 该侧不限）
+    pub fn with_time_range(mut self, from_ts: Option<i64>, to_ts: Option<i64>) -> Self {
+        self.from_ts = from_ts.unwrap_or(0);
+        self.to_ts = to_ts.unwrap_or(0);
+        self
+    }
+
+    /// WHERE 片段，占位符 ?1..?6 =
+    /// (connection_id, topic_pattern, topic_sub, payload_sub, from_ts, to_ts)
+    fn where_sql() -> &'static str {
+        // LIKE 通配符按字面匹配：用户输入经 escape_like 转义后配合 ESCAPE '\'
+        r#"connection_id = ?1
+           AND (?2 = '' OR topic_match(?2, topic))
+           AND (?3 = '' OR topic LIKE '%' || ?3 || '%' ESCAPE '\')
+           AND (?4 = '' OR payload LIKE '%' || ?4 || '%' ESCAPE '\')
+           AND (?5 = 0 OR ts >= ?5)
+           AND (?6 = 0 OR ts <= ?6)"#
+    }
+}
+
+/// LIKE 通配符转义（配合 `ESCAPE '\'`；反斜杠必须最先替换）
+fn escape_like(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
+}
+
+impl MessageFilter {
+    /// 绑定参数（where_sql 中的 ?1..?4），LIKE 条件在此完成转义与 % 包裹
+    fn sql_params(&self) -> [String; 4] {
+        [
+            self.connection_id.clone(),
+            self.topic_pattern.clone(),
+            if self.topic_sub.is_empty() {
+                String::new()
+            } else {
+                escape_like(&self.topic_sub)
+            },
+            if self.payload_sub.is_empty() {
+                String::new()
+            } else {
+                escape_like(&self.payload_sub)
+            },
+        ]
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageSearchPage {
+    pub items: Vec<MessageRecord>,
+    pub total: i64,
+    /// true = total 是真实总数；false = 计数达到上限，total 只代表"至少这么多"
+    pub total_exact: bool,
+}
+
+/// COUNT 扫描上限：筛选计数超过该值即停止扫描（badge 显示 "{n}+"），
+/// 避免大库（数十万行）每次筛选都做无界全表 COUNT。
+const SEARCH_COUNT_CAP: i64 = 20_000;
+
+/// 按条件查询消息（ts 游标分页，DESC），同时返回匹配总数（受 SEARCH_COUNT_CAP 封顶）。
+pub fn search_messages(
+    conn: &Connection,
+    filter: &MessageFilter,
+    before: Option<i64>,
+    limit: i64,
+) -> Result<MessageSearchPage, rusqlite::Error> {
+    let p = filter.sql_params();
+    let total: i64 = conn.query_row(
+        &format!(
+            "SELECT COUNT(*) FROM (SELECT 1 FROM messages WHERE {} LIMIT {})",
+            MessageFilter::where_sql(),
+            SEARCH_COUNT_CAP
+        ),
+        params![p[0], p[1], p[2], p[3], filter.from_ts, filter.to_ts],
+        |r| r.get(0),
+    )?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id, connection_id, direction, topic, qos, retain, payload, payload_binary, ts \
+         FROM messages WHERE {} AND (?7 IS NULL OR ts < ?7) ORDER BY ts DESC, id DESC LIMIT ?8",
+        MessageFilter::where_sql()
+    ))?;
+    let items = stmt
+        .query_map(
+            params![p[0], p[1], p[2], p[3], filter.from_ts, filter.to_ts, before, limit],
+            message_from_row,
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(MessageSearchPage { items, total, total_exact: total < SEARCH_COUNT_CAP })
+}
+
+/// 流式遍历的错误：SQL 或行写出（导出目标文件）任一侧失败
+#[derive(Debug)]
+pub enum StreamError {
+    Sql(rusqlite::Error),
+    Io(std::io::Error),
+}
+
+impl std::fmt::Display for StreamError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StreamError::Sql(e) => write!(f, "{e}"),
+            StreamError::Io(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+/// 按 ts ASC 流式遍历匹配消息（导出文件最旧在上、最新在下，与界面阅读方向一致），
+/// 逐行回调供导出边查边写，不在内存中攒全量。
+pub fn stream_messages(
+    conn: &Connection,
+    filter: &MessageFilter,
+    on_row: &mut dyn FnMut(MessageRecord) -> std::io::Result<()>,
+) -> Result<u64, StreamError> {
+    let p = filter.sql_params();
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT id, connection_id, direction, topic, qos, retain, payload, payload_binary, ts \
+             FROM messages WHERE {} ORDER BY ts ASC, id ASC",
+            MessageFilter::where_sql()
+        ))
+        .map_err(StreamError::Sql)?;
+    let mut rows = stmt
+        .query(params![p[0], p[1], p[2], p[3], filter.from_ts, filter.to_ts])
+        .map_err(StreamError::Sql)?;
+    let mut count = 0u64;
+    while let Some(row) = rows.next().map_err(StreamError::Sql)? {
+        let rec = message_from_row(row).map_err(StreamError::Sql)?;
+        on_row(rec).map_err(StreamError::Io)?;
+        count += 1;
+    }
+    Ok(count)
 }
 
 // ---------------------------------------------------------------- publish history
@@ -606,4 +908,145 @@ pub fn clear_publish_history(conn: &Connection, connection_id: &str) -> Result<(
         params![connection_id],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn memory_db() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        register_topic_match(&conn).unwrap();
+        conn.execute_batch(SCHEMA_LATEST).unwrap();
+        conn
+    }
+
+    fn msg(topic: &str, payload: &str, ts: i64) -> MessageRecord {
+        MessageRecord {
+            id: 0,
+            connection_id: "c1".into(),
+            direction: 0,
+            topic: topic.into(),
+            qos: 0,
+            retain: false,
+            payload: payload.into(),
+            payload_binary: false,
+            ts,
+        }
+    }
+
+    #[test]
+    fn topic_match_semantics() {
+        assert!(topic_match("", "a/b"));
+        assert!(topic_match("#", "a/b/c"));
+        assert!(topic_match("a/#", "a/b/c"));
+        assert!(topic_match("a/+/c", "a/b/c"));
+        assert!(!topic_match("a/+/c", "a/b/d"));
+        // + 恰好匹配一层，不跨层、不缺层
+        assert!(topic_match("a/+", "a/b"));
+        assert!(!topic_match("a/+", "a"));
+        assert!(!topic_match("a/+", "a/b/c"));
+        // 精确层级数
+        assert!(topic_match("a/b", "a/b"));
+        assert!(!topic_match("a/b", "a/b/c"));
+    }
+
+    #[test]
+    fn search_conditions_and_escaping() {
+        let conn = memory_db();
+        let mut batch = vec![
+            msg("sensor/temp", r#"{"v": 1}"#, 100),
+            msg("sensor/hum", "50%", 101),
+            msg("alert/temp", "over_heat", 102),
+        ];
+        insert_messages(&conn, &mut batch).unwrap();
+
+        // topic 子串
+        let f = MessageFilter::new("c1".into(), None, Some("sensor".into()), None);
+        assert_eq!(search_messages(&conn, &f, None, 10).unwrap().total, 2);
+
+        // topic 与 payload 条件 AND
+        let f = MessageFilter::new("c1".into(), None, Some("sensor".into()), Some("50".into()));
+        let page = search_messages(&conn, &f, None, 10).unwrap();
+        assert_eq!(page.total, 1);
+        assert_eq!(page.items[0].topic, "sensor/hum");
+
+        // chip 通配符走 topic_match：+/temp 命中两个连接的两条 temp
+        let f = MessageFilter::new("c1".into(), Some("+/temp".into()), None, None);
+        assert_eq!(search_messages(&conn, &f, None, 10).unwrap().total, 2);
+
+        // LIKE 通配符按字面匹配：50% 只命中字面含 "50%" 的行
+        let f = MessageFilter::new("c1".into(), None, None, Some("50%".into()));
+        assert_eq!(search_messages(&conn, &f, None, 10).unwrap().total, 1);
+
+        // ASCII 不区分大小写
+        let f = MessageFilter::new("c1".into(), None, None, Some("OVER_HEAT".into()));
+        assert_eq!(search_messages(&conn, &f, None, 10).unwrap().total, 1);
+
+        // 游标分页：total 不受 before 影响
+        let f = MessageFilter::new("c1".into(), None, None, None);
+        let page = search_messages(&conn, &f, Some(101), 10).unwrap();
+        assert_eq!(page.total, 3);
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].topic, "sensor/temp");
+    }
+
+    #[test]
+    fn stream_messages_asc_order() {
+        let conn = memory_db();
+        let mut batch = vec![msg("a", "1", 100), msg("b", "2", 101), msg("c", "3", 102)];
+        insert_messages(&conn, &mut batch).unwrap();
+        let f = MessageFilter::new("c1".into(), None, None, None);
+        let mut topics = Vec::new();
+        let n = stream_messages(&conn, &f, &mut |r| {
+            topics.push(r.topic.clone());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(n, 3);
+        // 导出顺序：最旧在上、最新在下
+        assert_eq!(topics, vec!["a", "b", "c"]);
+    }
+
+    #[test]
+    fn search_time_range() {
+        let conn = memory_db();
+        let mut batch = vec![
+            msg("a", "1", 100),
+            msg("b", "2", 200),
+            msg("c", "3", 300),
+        ];
+        insert_messages(&conn, &mut batch).unwrap();
+
+        // 双端均含：[100, 200] 命中 a、b
+        let f = MessageFilter::new("c1".into(), None, None, None).with_time_range(Some(100), Some(200));
+        let page = search_messages(&conn, &f, None, 10).unwrap();
+        assert_eq!(page.total, 2);
+        assert_eq!(page.items.len(), 2);
+
+        // 仅开始：>= 250 命中 c
+        let f = MessageFilter::new("c1".into(), None, None, None).with_time_range(Some(250), None);
+        assert_eq!(search_messages(&conn, &f, None, 10).unwrap().total, 1);
+
+        // 仅结束：<= 150 命中 a
+        let f = MessageFilter::new("c1".into(), None, None, None).with_time_range(None, Some(150));
+        assert_eq!(search_messages(&conn, &f, None, 10).unwrap().total, 1);
+
+        // 时间与其它条件 AND
+        let f = MessageFilter::new("c1".into(), None, None, Some("3".into())).with_time_range(Some(250), None);
+        assert_eq!(search_messages(&conn, &f, None, 10).unwrap().total, 1);
+        let f = MessageFilter::new("c1".into(), None, None, Some("1".into())).with_time_range(Some(250), None);
+        assert_eq!(search_messages(&conn, &f, None, 10).unwrap().total, 0);
+
+        // 时间范围同样作用于导出流
+        let f = MessageFilter::new("c1".into(), None, None, None).with_time_range(Some(150), Some(250));
+        let mut topics = Vec::new();
+        let n = stream_messages(&conn, &f, &mut |r| {
+            topics.push(r.topic.clone());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(topics, vec!["b"]);
+    }
 }

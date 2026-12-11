@@ -1,5 +1,5 @@
 mod commands;
-mod db;
+pub mod db;
 pub mod mqtt_manager;
 mod settings;
 pub mod updater;
@@ -8,12 +8,39 @@ use db::Db;
 use mqtt_manager::MqttManager;
 use tauri::Manager;
 
+/// 旧版（identifier=com.mqttxx.desktop）数据目录迁移：整库拷到新目录，只拷不删。
+/// 新库已存在说明迁移过或全新安装，直接跳过；缺 WAL/SHM 时只拷主库也可安全打开。
+fn migrate_legacy_data_dir(new_dir: &std::path::Path) {
+    let Some(parent) = new_dir.parent() else { return };
+    let legacy_db = parent.join("com.mqttxx.desktop").join("mqttxx.db");
+    let new_db = new_dir.join("dragonfly.db");
+    if new_db.exists() || !legacy_db.exists() {
+        return;
+    }
+    let copy = |from: &std::path::Path, to: &std::path::Path| {
+        if let Err(e) = std::fs::copy(from, to) {
+            eprintln!("[data:migrate] copy {} failed: {e}", from.display());
+        }
+    };
+    copy(&legacy_db, &new_db);
+    copy(
+        &legacy_db.with_extension("db-wal"),
+        &new_db.with_extension("db-wal"),
+    );
+    copy(
+        &legacy_db.with_extension("db-shm"),
+        &new_db.with_extension("db-shm"),
+    );
+    eprintln!("[data:migrate] legacy db moved to {}", new_db.display());
+}
+
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
-            let conn = db::open(&dir.join("mqttxx.db"))?;
+            migrate_legacy_data_dir(&dir);
+            let conn = db::open(&dir.join("dragonfly.db"))?;
             app.manage(Db(std::sync::Mutex::new(conn)));
             app.manage(MqttManager::new(app.handle().clone()));
             Ok(())
@@ -24,6 +51,7 @@ pub fn run() {
             commands::connection_delete,
             commands::subscription_list,
             commands::subscription_add,
+            commands::subscription_set_active,
             commands::subscription_delete,
             commands::connect,
             commands::disconnect,
@@ -39,6 +67,8 @@ pub fn run() {
             updater::install_update,
             commands::message_list,
             commands::message_clear,
+            commands::message_search,
+            commands::export_messages,
             commands::pick_cert_file,
             commands::settings_get,
             commands::settings_set,

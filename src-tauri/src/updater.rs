@@ -9,7 +9,7 @@ use std::io::Write;
 use std::net::{SocketAddr, TcpStream};
 use tauri::{AppHandle, Emitter, Manager};
 
-const RELEASE_API: &str = "https://api.github.com/repos/luxdong/mqttxx/releases/latest";
+const RELEASE_API: &str = "https://api.github.com/repos/luxdong/dragonfly/releases/latest";
 
 /// 检测到的本机可用代理（懒加载缓存一次）
 static PROXY_ADDR: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
@@ -65,7 +65,7 @@ fn direct_client() -> reqwest::Client {
 
 fn proxied_client(addr: &str) -> reqwest::Client {
     reqwest::Client::builder()
-        .user_agent("mqttxx-updater")
+        .user_agent("dragonfly-updater")
         .proxy(reqwest::Proxy::all(addr).expect("valid proxy addr"))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
@@ -75,7 +75,7 @@ fn proxied_client(addr: &str) -> reqwest::Client {
 async fn http_get(url: &str) -> Result<reqwest::Response, String> {
     let direct = direct_client()
         .get(url)
-        .header("User-Agent", "mqttxx-updater")
+        .header("User-Agent", "dragonfly-updater")
         .send()
         .await;
     match direct {
@@ -86,7 +86,7 @@ async fn http_get(url: &str) -> Result<reqwest::Response, String> {
             };
             let via_proxy = proxied_client(&addr)
                 .get(url)
-                .header("User-Agent", "mqttxx-updater")
+                .header("User-Agent", "dragonfly-updater")
                 .send()
                 .await
                 .map_err(|e| format!("direct: {direct_err}; proxy({addr}): {e}"))?;
@@ -169,9 +169,10 @@ pub async fn check_update(app: AppHandle) -> Result<Option<UpdateInfo>, String> 
         match resp.status().as_u16() {
             403 => return Err("GitHub 匿名请求被限流(403)：请稍后再试（限额 60 次/小时）".into()),
             404 => {
-                return Err(
-                    "github API 404: repository is private or has no release yet".into(),
-                )
+                // 404 常见三种：仓库不存在（改名/拼写）、仓库私有、还没有任何 Release
+                return Err(format!(
+                    "github API 404: {RELEASE_API} 不存在或没有 Release（仓库未改名/私有/未发版）"
+                ))
             }
             s => return Err(format!("github api status: {s}")),
         }
@@ -212,7 +213,7 @@ async fn try_download(
 ) -> Result<(), String> {
     let mut resp = client
         .get(url)
-        .header("User-Agent", "mqttxx-updater")
+        .header("User-Agent", "dragonfly-updater")
         .send()
         .await
         .map_err(|e| format!("download: {e}"))?;
@@ -302,7 +303,7 @@ pub async fn download_update(app: AppHandle, info: UpdateInfo) -> Result<String,
 /// - NSIS：使用 `/S /UPDATE` 静默升级，等待安装结束后手动重启
 /// - 重启时优先读取注册表中的安装路径，避免从 target/release 运行时重启旧 exe
 /// - 等待安装器真正退出后再重启，避免旧版本文件被占用导致安装失败
-/// - 失败原因写入 `%TEMP%\mqttxx-update.log`，MSI 详细日志在 `%TEMP%\mqttxx-msi.log`
+/// - 失败原因写入 `%TEMP%\dragonfly-update.log`，MSI 详细日志在 `%TEMP%\dragonfly-msi.log`
 #[tauri::command]
 pub async fn install_update(app: AppHandle, file_path: String) -> Result<(), String> {
     let path = std::path::PathBuf::from(&file_path);
@@ -325,7 +326,7 @@ param(
   [Parameter(Mandatory=$true)][string]$Mode
 )
 $ErrorActionPreference = 'Stop'
-$log = Join-Path $env:TEMP 'mqttxx-update.log'
+$log = Join-Path $env:TEMP 'dragonfly-update.log'
 function Log($m) { "$(Get-Date -Format o) $m" | Out-File -FilePath $log -Append -Encoding utf8 }
 # Prefer the newly installed exe over current_exe after install.
 # Otherwise running from target/release would relaunch the old exe.
@@ -338,18 +339,18 @@ function Get-InstalledExe {
   foreach ($root in $roots) {
     $apps = Get-ChildItem $root -ErrorAction SilentlyContinue | ForEach-Object {
       Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue
-    } | Where-Object { $_.DisplayName -like 'MQTTXX*' }
+    } | Where-Object { $_.DisplayName -like 'Dragonfly*' -or $_.DisplayName -like 'MQTTXX*' }
     foreach ($app in $apps) {
       if ($app.InstallLocation) {
         $dir = $app.InstallLocation.Trim('"')
-        $exe = Join-Path $dir 'MQTTXX.exe'
+        $exe = Join-Path $dir 'Dragonfly.exe'
         if (Test-Path $exe) { return $exe }
       }
       if ($app.DisplayIcon) {
         $exe = $app.DisplayIcon
         if ($exe -match '^"([^"]+)"') { $exe = $Matches[1] }
         else { $exe = ($exe -split ',')[0].Trim() }
-        if ((Split-Path $exe -Leaf) -ieq 'MQTTXX.exe' -and (Test-Path $exe)) { return $exe }
+        if ((Split-Path $exe -Leaf) -ieq 'Dragonfly.exe' -and (Test-Path $exe)) { return $exe }
       }
     }
   }
@@ -360,12 +361,12 @@ try {
   Start-Sleep -Seconds 2
   # Wait up to 10s for the old process to exit (avoid file locks during MSI upgrade).
   $deadline = (Get-Date).AddSeconds(10)
-  while ((Get-Process -Name 'mqttxx' -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) {
+  while ((Get-Process -Name 'dragonfly' -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) {
     Start-Sleep -Milliseconds 300
   }
   if ($Mode -eq 'msi') {
     Log "installing MSI (elevated): $Installer"
-    $msiLog = Join-Path $env:TEMP 'mqttxx-msi.log'
+    $msiLog = Join-Path $env:TEMP 'dragonfly-msi.log'
     $msiArgs = @('/i', "`"$Installer`"", '/passive', '/norestart', '/L*v', "`"$msiLog`"")
     $p = Start-Process -FilePath 'msiexec.exe' -ArgumentList $msiArgs -Verb RunAs -Wait -PassThru
     $code = $null
