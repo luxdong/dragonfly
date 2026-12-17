@@ -82,6 +82,8 @@ export interface Subscription {
   createdAt: number
   /** false = 已退订的历史记录，可一键重新订阅 */
   active: boolean
+  /** 别名备注（订阅列表展示用；空串 = 未设置） */
+  alias: string
 }
 
 export interface MessageRecord {

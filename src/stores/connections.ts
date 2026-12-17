@@ -353,6 +353,12 @@ export const useConnStore = defineStore('connections', {
         }
       }
     },
+    /** 设置订阅别名备注（空串 = 清除；仅展示用，无需 live 操作） */
+    async renameSubscription(sub: Subscription, alias: string) {
+      const v = alias.trim()
+      await api.subscriptionRename(sub.id, v)
+      sub.alias = v
+    },
     /** 彻底删除历史记录（调用方负责先退订） */
     async deleteSubscriptionRecord(sub: Subscription) {
       await api.subscriptionDelete(sub.id)

@@ -65,6 +65,16 @@ pub fn subscription_set_active(db: State<Db>, id: String, active: bool, qos: Opt
     db::set_subscription_active(&lock_db(&db), &id, active, qos).map_err(|e| e.to_string())
 }
 
+/// 设置订阅别名备注（空串 = 清除别名）
+#[tauri::command]
+pub fn subscription_rename(db: State<Db>, id: String, alias: String) -> Result<(), String> {
+    let alias = alias.trim();
+    if alias.chars().count() > 100 {
+        return Err("alias is too long (max 100 characters)".into());
+    }
+    db::rename_subscription(&lock_db(&db), &id, alias).map_err(|e| e.to_string())
+}
+
 /// 彻底删除订阅记录（仅历史记录提供入口；若仍在订阅需先退订）
 #[tauri::command]
 pub fn subscription_delete(db: State<Db>, id: String) -> Result<(), String> {

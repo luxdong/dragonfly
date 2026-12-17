@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { nextTick, ref } from 'vue'
 import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
 import { useConnStore, SUB_DOT_ACTIVE, SUB_DOT_INACTIVE } from '../stores/connections'
@@ -29,9 +29,49 @@ function inactiveHint(s: Subscription): string {
   return base + '\n' + t('sub.clickToFilter')
 }
 
+/** 行悬浮提示：有别名时先列出别名与原 topic，再接筛选提示 */
+function rowTitle(s: Subscription): string {
+  const tail = s.active ? t('sub.clickToFilter') : inactiveHint(s)
+  return s.alias ? s.alias + '\n' + s.topic + '\n' + tail : tail
+}
+
 function toggleCollapsed() {
   collapsed.value = !collapsed.value
   localStorage.setItem('dragonfly.subsCollapsed', collapsed.value ? '1' : '0')
+}
+
+// ---- 别名行内编辑：Enter/blur 保存（blur 时 editingId 已清空则忽略），Esc 取消 ----
+const editingId = ref('')
+const editValue = ref('')
+// v-for 作用域内不能用普通模板 ref（Vue 会收集成数组），用函数 ref 拿当前输入框
+let editInput: HTMLInputElement | null = null
+function setEditInput(el: unknown) {
+  editInput = (el as HTMLInputElement | null) ?? null
+}
+
+async function startEdit(s: Subscription) {
+  editingId.value = s.id
+  editValue.value = s.alias
+  await nextTick()
+  editInput?.focus()
+  editInput?.select()
+}
+
+async function saveEdit() {
+  if (!editingId.value) return
+  const sub = connStore.connSubs.find((x) => x.id === editingId.value)
+  editingId.value = ''
+  if (!sub) return
+  if (editValue.value.trim() === sub.alias) return
+  try {
+    await connStore.renameSubscription(sub, editValue.value)
+  } catch (e) {
+    appStore.toast(String(e), 'error')
+  }
+}
+
+function cancelEdit() {
+  editingId.value = ''
 }
 
 async function add() {
@@ -94,12 +134,37 @@ async function removeRecord(s: Subscription) {
         :key="s.id"
         class="sub-item"
         :class="{ selected: s.topic === connStore.activeTopicFilter, inactive: !s.active }"
-        :title="s.active ? t('sub.clickToFilter') : inactiveHint(s)"
+        :title="rowTitle(s)"
         @click="toggleFilter(s.topic)"
       >
         <span class="status-dot" :style="{ background: s.active ? SUB_DOT_ACTIVE : SUB_DOT_INACTIVE }" />
-        <span class="sub-topic" :title="s.topic">{{ s.topic }}</span>
+        <input
+          v-if="editingId === s.id"
+          :ref="setEditInput"
+          v-model="editValue"
+          class="field-input sub-edit"
+          :placeholder="t('sub.aliasPlaceholder')"
+          maxlength="100"
+          @click.stop
+          @keydown.enter.prevent="saveEdit"
+          @keydown.esc.prevent="cancelEdit"
+          @blur="saveEdit"
+        />
+        <span v-else class="sub-label">
+          <template v-if="s.alias">
+            <span class="sub-alias">{{ s.alias }}</span>
+            <span class="sub-topic">{{ s.topic }}</span>
+          </template>
+          <span v-else class="sub-topic">{{ s.topic }}</span>
+        </span>
         <span class="badge">Q{{ s.qos }}</span>
+        <button
+          class="btn btn-ghost btn-sm rename"
+          :title="t('sub.rename')"
+          @click.stop="startEdit(s)"
+        >
+          ✎
+        </button>
         <button
           class="btn btn-ghost btn-sm del"
           :title="t('sub.deleteRecord')"
@@ -177,20 +242,44 @@ async function removeRecord(s: Subscription) {
   background: var(--primary-tint);
   box-shadow: inset 2px 0 0 var(--primary);
 }
-.sub-item:hover .del {
+.sub-item:hover .del,
+.sub-item:hover .rename {
   opacity: 1;
 }
-.sub-item.inactive .sub-topic {
-  color: var(--text-faint);
+.sub-item.inactive .sub-alias {
+  color: var(--text-dim);
 }
-.sub-topic {
+/* 无别名：单行 topic；有别名：别名在上（主文案），原 topic 弱化为副行小字 */
+.sub-label {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.sub-alias,
+.sub-topic {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--mono);
   font-size: 12px;
+}
+.sub-alias {
+  font-weight: 600;
+}
+.sub-label .sub-topic {
+  font-size: 11px;
+  color: var(--text-faint);
+}
+.sub-edit {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+}
+.rename {
+  opacity: 0;
+  color: var(--text-dim);
 }
 .del {
   opacity: 0;

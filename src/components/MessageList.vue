@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from '../i18n'
+import { jsonHighlightHtml, looksLikeJson } from '../jsonHighlight'
 import { topicMatch } from '../mqttTopic'
 import { useAppStore } from '../stores/app'
 import { useConnStore, SUB_DOT_ACTIVE, SUB_DOT_INACTIVE } from '../stores/connections'
@@ -161,6 +162,20 @@ function displayPayload(m: MessageRecord, q: string): string {
   return (start > 0 ? '…' : '') + full.slice(start, end) + (end < full.length ? '…' : '')
 }
 
+/**
+ * 气泡 JSON 渲染：类 JSON（非 binary）一律着色，payload 筛选词以 <mark> 内嵌叠加
+ * （着色不因筛选关闭）；非 JSON 返回 null 回退模板分段渲染。气泡只有两行 clamp，
+ * 无筛选词时对可见前缀 best-effort 着色；有筛选词时与纯文本路径同规则，
+ * 超长 payload 围绕首个命中截取片段（displayPayload），保证 mark 落在可见区。
+ */
+const BUBBLE_TOKENIZE_LEN = 500
+function bubblePayloadHtml(m: MessageRecord): string | null {
+  if (m.payloadBinary || !looksLikeJson(m.payload)) return null
+  const q = payloadQ.value
+  const text = q ? displayPayload(m, q) : m.payload.slice(0, BUBBLE_TOKENIZE_LEN)
+  return jsonHighlightHtml(text, q)
+}
+
 // ---------------------------------------------------------------- 时间范围筛选
 
 /** Unix 毫秒 → datetime-local 值（本地时区，秒精度）；0 = 空串 */
@@ -299,9 +314,12 @@ async function doExport(format: ExportFormat) {
                 <span class="b-time">{{ fmtTime(item.ts) }}</span>
               </div>
               <div class="b-payload"
-                ><template v-for="(seg, i) in highlight(displayPayload(item, payloadQ), payloadQ)" :key="i"
-                  ><mark v-if="seg.hit" class="hl">{{ seg.text }}</mark
-                  ><template v-else>{{ seg.text }}</template></template
+                ><span v-if="bubblePayloadHtml(item)" v-html="bubblePayloadHtml(item)"
+                /><template v-else
+                  ><template v-for="(seg, i) in highlight(displayPayload(item, payloadQ), payloadQ)" :key="i"
+                    ><mark v-if="seg.hit" class="hl">{{ seg.text }}</mark
+                    ><template v-else>{{ seg.text }}</template></template
+                  ></template
                 ></div
               >
             </div>
@@ -441,7 +459,9 @@ async function doExport(format: ExportFormat) {
 .menu-item:hover {
   background: var(--panel-2);
 }
-mark.hl {
+mark.hl,
+/* v-html 注入的着色 payload 内嵌 mark 不带 scoped 属性，需 :deep 穿透 */
+.b-payload :deep(mark.hl) {
   background: var(--highlight);
   color: inherit;
   border-radius: 2px;

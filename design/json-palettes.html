@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dragonfly · JSON 着色方案对比</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0 }
+  body {
+    font-family: -apple-system, 'Segoe UI', 'Microsoft YaHei', Roboto, sans-serif;
+    background: #f4f6f8;
+    color: #1f2d3d;
+    padding: 32px clamp(16px, 5vw, 64px);
+  }
+  h1 { font-size: 18px; margin-bottom: 4px }
+  .lead { font-size: 13px; color: #6b7684; margin-bottom: 8px }
+  .lead code { font-family: Consolas, monospace; background: #e8ebef; border-radius: 4px; padding: 1px 6px }
+  .scheme { margin-top: 40px }
+  .scheme h2 { font-size: 15px }
+  .scheme .note { font-size: 12px; color: #6b7684; margin: 4px 0 12px }
+  .row { display: flex; gap: 16px; flex-wrap: wrap }
+  .panel {
+    flex: 1; min-width: 360px;
+    border-radius: 10px; padding: 14px 16px 16px;
+    font-family: 'Cascadia Code', Consolas, 'JetBrains Mono', Menlo, monospace;
+    font-size: 12.5px; line-height: 1.6;
+    white-space: pre-wrap; word-break: break-all;
+  }
+  .panel .theme-label {
+    display: block; font-size: 11px; letter-spacing: .05em;
+    margin-bottom: 8px; opacity: .55;
+    font-family: -apple-system, 'Segoe UI', sans-serif;
+  }
+  .light { background: #ffffff; border: 1px solid #e0e5e9; box-shadow: 0 1px 2px rgba(15,25,35,.05); color: #1f2d3d }
+  .dark  { background: #1e2229; border: 1px solid #31373f; color: #dde3ea }
+</style>
+</head>
+<body>
+  <h1>Dragonfly · JSON 着色方案对比</h1>
+  <p class="lead">同一份样例 payload，明（消息面板白卡）/ 暗（暗色主题面板）双底色。选定后在 <code>src/styles/global.css</code> 的 token 中落地。</p>
+  <div id="root"></div>
+
+<script>
+// ---- 样例：覆盖 key(含中文)/string/int/float/exp/bool/null/array/嵌套 ----
+const SAMPLE = `{
+  "device": "dronebox-01",
+  "位置": { "lat": 30.572, "lng": 114.305 },
+  "battery": 87.5,
+  "signal": -1.2e2,
+  "online": true,
+  "fault": false,
+  "owner": null,
+  "tags": ["gps", "camera", "lidar"],
+  "note": "支持 <转义> & 中文"
+}`;
+
+// ---- 与 src/jsonHighlight.ts 相同的 tokenizer（仅本地预览用）----
+const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const esc = (s) => s.replace(/[&<>"']/g, (c) => ESC[c]);
+const TOKEN_RE = /"(?:\\.|[^"\\])*"(?=\s*:)|"(?:\\.|[^"\\])*"|\b(?:true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
+function highlight(text) {
+  let html = '', from = 0;
+  TOKEN_RE.lastIndex = 0;
+  for (;;) {
+    const m = TOKEN_RE.exec(text);
+    if (!m) break;
+    if (m.index > from) html += esc(text.slice(from, m.index));
+    const end = m.index + m[0].length;
+    const after = text.slice(end, end + 12);
+    let cls = 'num';
+    if (m[0].startsWith('"')) cls = /^\s*:/.test(after) ? 'key' : 'str';
+    else if (m[0] === 'true' || m[0] === 'false') cls = 'bool';
+    else if (m[0] === 'null') cls = 'nil';
+    html += `<span class="tk-${cls}">${esc(m[0])}</span>`;
+    from = end;
+  }
+  return html + esc(text.slice(from));
+}
+
+// ---- 候选配色（light / dark 各 5 类 token）----
+const PALETTES = [
+  {
+    id: 'current', name: '当前 · 品牌语义色', note: '现状基线：复用品牌蓝/语义绿/警示橙。', keep: true,
+    light: { key: '#2b7be6', str: '#00b17e', num: '#e6a23c', bool: '#9333ea', nil: '#64748b' },
+    dark:  { key: '#2b7be6', str: '#00b17e', num: '#e6a23c', bool: '#c084fc', nil: '#94a3b8' },
+  },
+  {
+    id: 'vscode', name: 'A · VS Code 经典', note: '最眼熟的编辑器默认（Light+/Dark+）：key 浅蓝、字符串砖红（暗底鲑橙）、数字绿。大众验证最充分。',
+    light: { key: '#0451a5', str: '#a31515', num: '#098658', bool: '#0000ff', nil: '#795e26' },
+    dark:  { key: '#9cdcfe', str: '#ce9178', num: '#b5cea8', bool: '#569cd6', nil: '#569cd6' },
+  },
+  {
+    id: 'one', name: 'B · One（Atom One Light / One Dark Pro）', note: 'key 用红、字符串绿、数字琥珀，类别区分度最高；暗底观感尤其舒适。',
+    light: { key: '#e45649', str: '#50a14f', num: '#986801', bool: '#0184bc', nil: '#a626a4' },
+    dark:  { key: '#e06c75', str: '#98c379', num: '#d19a66', bool: '#56b6c2', nil: '#c678dd' },
+  },
+  {
+    id: 'monokai', name: 'C · Monokai（高对比炫彩）', note: 'key 青、字符串黄、数字紫、bool 品红——暗底辨识度最强；亮色为降饱和适配版。',
+    light: { key: '#01a0c3', str: '#a68b00', num: '#7c3aed', bool: '#d81b60', nil: '#6e7781' },
+    dark:  { key: '#66d9ef', str: '#e6db74', num: '#ae81ff', bool: '#f92672', nil: '#75715e' },
+  },
+  {
+    id: 'nord', name: 'D · Nord（冷调低饱和）', note: '全系低饱和冷色，长时间盯屏不刺眼；与 Dragonfly 晴空蓝品牌最协调。',
+    light: { key: '#3f7ea6', str: '#5f8b43', num: '#9d5c78', bool: '#52739b', nil: '#434c5e' },
+    dark:  { key: '#88c0d0', str: '#a3be8c', num: '#b48ead', bool: '#81a1c1', nil: '#616e88' },
+  },
+];
+
+const root = document.getElementById('root');
+for (const p of PALETTES) {
+  const section = document.createElement('section');
+  section.className = 'scheme';
+  section.innerHTML = `<h2>${p.name}</h2><p class="note">${p.note}</p>
+    <div class="row">
+      <div class="panel light"><span class="theme-label">LIGHT · 明</span>${highlight(SAMPLE)}</div>
+      <div class="panel dark"><span class="theme-label">DARK · 暗</span>${highlight(SAMPLE)}</div>
+    </div>`;
+  const style = document.createElement('style');
+  style.textContent = `
+    .scheme[data-id="${p.id}"] .light .tk-key { color:${p.light.key} }
+    .scheme[data-id="${p.id}"] .light .tk-str { color:${p.light.str} }
+    .scheme[data-id="${p.id}"] .light .tk-num { color:${p.light.num} }
+    .scheme[data-id="${p.id}"] .light .tk-bool { color:${p.light.bool} }
+    .scheme[data-id="${p.id}"] .light .tk-nil { color:${p.light.nil}; font-style: italic }
+    .scheme[data-id="${p.id}"] .dark .tk-key { color:${p.dark.key} }
+    .scheme[data-id="${p.id}"] .dark .tk-str { color:${p.dark.str} }
+    .scheme[data-id="${p.id}"] .dark .tk-num { color:${p.dark.num} }
+    .scheme[data-id="${p.id}"] .dark .tk-bool { color:${p.dark.bool} }
+    .scheme[data-id="${p.id}"] .dark .tk-nil { color:${p.dark.nil}; font-style: italic }`;
+  section.dataset.id = p.id;
+  section.appendChild(style);
+  root.appendChild(section);
+}
+</script>
+</body>
+</html>

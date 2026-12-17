@@ -14,6 +14,12 @@
   /* 连接状态色（与 src/colors.ts 保持一致） */
   --success: #00b17e;
   --idle: #9aa4ad;
+  /* JSON 语法着色（One Light 配色，选定记录见 design/json-palettes.html） */
+  --json-key: #e45649;
+  --json-string: #50a14f;
+  --json-number: #986801;
+  --json-bool: #0184bc;
+  --json-null: #a626a4;
 
   /* 表面 */
   --bg: #f4f6f8;
@@ -54,6 +60,30 @@
   --text-faint: #6d7885;
   --shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3);
+  /* JSON 语法着色（One Dark 配色） */
+  --json-key: #e06c75;
+  --json-string: #98c379;
+  --json-number: #d19a66;
+  --json-bool: #56b6c2;
+  --json-null: #c678dd;
+}
+
+/* JSON 语法着色共享类（src/jsonHighlight.ts 输出的 span，供消息列表/详情/发布输入框共用） */
+.j-key {
+  color: var(--json-key);
+}
+.j-str {
+  color: var(--json-string);
+}
+.j-num {
+  color: var(--json-number);
+}
+.j-bool {
+  color: var(--json-bool);
+}
+.j-null {
+  color: var(--json-null);
+  font-style: italic;
 }
 
 /* ------------------------------------------------- base */

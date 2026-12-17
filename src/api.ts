@@ -27,6 +27,7 @@ export const api = {
     invoke<Subscription>('subscription_add', { connectionId, topic, qos }),
   subscriptionSetActive: (id: string, active: boolean, qos?: number) =>
     invoke<void>('subscription_set_active', { id, active, qos: qos ?? null }),
+  subscriptionRename: (id: string, alias: string) => invoke<void>('subscription_rename', { id, alias }),
   subscriptionDelete: (id: string) => invoke<void>('subscription_delete', { id }),
 
   connect: (id: string) => invoke<void>('connect', { id }),

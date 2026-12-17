@@ -7,6 +7,7 @@ import { useAppStore } from '../stores/app'
 import { useConnStore } from '../stores/connections'
 import Dialog from '../components/ui/Dialog.vue'
 import DragonflyLogo from '../components/DragonflyLogo.vue'
+import JsonTextarea from '../components/JsonTextarea.vue'
 import MessageList from '../components/MessageList.vue'
 import TopicCombo from '../components/TopicCombo.vue'
 import PublishBar from '../components/PublishBar.vue'
@@ -89,7 +90,7 @@ const status = computed(() => connStore.activeStatus)
 const connected = computed(() => status.value === 'connected')
 
 // ---- 放大编辑弹窗：Esc 关闭，打开时聚焦 payload，发送成功自动关闭 ----
-const ovText = ref<HTMLTextAreaElement | null>(null)
+const ovText = ref<InstanceType<typeof JsonTextarea> | null>(null)
 
 function onDialogKey(e: KeyboardEvent) {
   if (e.key === 'Escape' && connStore.pubExpanded) connStore.closePubExpanded()
@@ -200,11 +201,10 @@ function toggleConnect() {
               {{ t('pub.retain') }}
             </label>
           </div>
-          <textarea
+          <JsonTextarea
             ref="ovText"
             v-model="connStore.draft.payload"
-            class="field-textarea dlg-payload"
-            spellcheck="false"
+            class="dlg-payload"
             :placeholder="t('pub.payloadPlaceholder')"
             :disabled="!connected"
             @keydown.ctrl.enter.prevent="sendFromDialog"
@@ -366,8 +366,6 @@ function toggleConnect() {
 }
 .dlg-payload {
   height: min(46vh, 430px);
-  resize: none;
-  margin: 0;
 }
 .dlg-hint {
   margin-right: auto;

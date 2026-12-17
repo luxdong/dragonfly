@@ -12,7 +12,7 @@ pub fn now_ms() -> i64 {
 
 // ---------------------------------------------------------------- schema
 
-/// 最新建表语句（新库直接建到最新版并标记 user_version = 7）
+/// 最新建表语句（新库直接建到最新版并标记 user_version = 8）
 const SCHEMA_LATEST: &str = r#"
 CREATE TABLE IF NOT EXISTS connections (
   id TEXT PRIMARY KEY,
@@ -52,7 +52,8 @@ CREATE TABLE IF NOT EXISTS subscriptions (
   qos INTEGER NOT NULL DEFAULT 0,
   color TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
-  active INTEGER NOT NULL DEFAULT 1
+  active INTEGER NOT NULL DEFAULT 1,
+  alias TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_subscriptions_conn ON subscriptions(connection_id);
 CREATE TABLE IF NOT EXISTS messages (
@@ -135,6 +136,11 @@ ALTER TABLE connections ADD COLUMN client_cert_name TEXT NOT NULL DEFAULT '';
 ALTER TABLE connections ADD COLUMN client_key_name TEXT NOT NULL DEFAULT '';
 "#;
 
+/// v7 → v8：订阅别名备注（列表展示用，不影响 broker 下发）
+const MIGRATE_V8: &str = r#"
+ALTER TABLE subscriptions ADD COLUMN alias TEXT NOT NULL DEFAULT '';
+"#;
+
 pub fn open(path: &std::path::Path) -> Result<Connection, rusqlite::Error> {
     let conn = Connection::open(path)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
@@ -149,7 +155,7 @@ fn migrate(conn: &Connection) -> Result<(), rusqlite::Error> {
     match version {
         0 => {
             conn.execute_batch(SCHEMA_LATEST)?;
-            conn.pragma_update(None, "user_version", 7)?;
+            conn.pragma_update(None, "user_version", 8)?;
         }
         1 => {
             conn.execute_batch(MIGRATE_V2)?;
@@ -158,7 +164,8 @@ fn migrate(conn: &Connection) -> Result<(), rusqlite::Error> {
             conn.execute_batch(MIGRATE_V5)?;
             conn.execute_batch(MIGRATE_V6)?;
             conn.execute_batch(MIGRATE_V7)?;
-            conn.pragma_update(None, "user_version", 7)?;
+            conn.execute_batch(MIGRATE_V8)?;
+            conn.pragma_update(None, "user_version", 8)?;
         }
         2 => {
             conn.execute_batch(MIGRATE_V3)?;
@@ -166,29 +173,38 @@ fn migrate(conn: &Connection) -> Result<(), rusqlite::Error> {
             conn.execute_batch(MIGRATE_V5)?;
             conn.execute_batch(MIGRATE_V6)?;
             conn.execute_batch(MIGRATE_V7)?;
-            conn.pragma_update(None, "user_version", 7)?;
+            conn.execute_batch(MIGRATE_V8)?;
+            conn.pragma_update(None, "user_version", 8)?;
         }
         3 => {
             conn.execute_batch(MIGRATE_V4)?;
             conn.execute_batch(MIGRATE_V5)?;
             conn.execute_batch(MIGRATE_V6)?;
             conn.execute_batch(MIGRATE_V7)?;
-            conn.pragma_update(None, "user_version", 7)?;
+            conn.execute_batch(MIGRATE_V8)?;
+            conn.pragma_update(None, "user_version", 8)?;
         }
         4 => {
             conn.execute_batch(MIGRATE_V5)?;
             conn.execute_batch(MIGRATE_V6)?;
             conn.execute_batch(MIGRATE_V7)?;
-            conn.pragma_update(None, "user_version", 7)?;
+            conn.execute_batch(MIGRATE_V8)?;
+            conn.pragma_update(None, "user_version", 8)?;
         }
         5 => {
             conn.execute_batch(MIGRATE_V6)?;
             conn.execute_batch(MIGRATE_V7)?;
-            conn.pragma_update(None, "user_version", 7)?;
+            conn.execute_batch(MIGRATE_V8)?;
+            conn.pragma_update(None, "user_version", 8)?;
         }
         6 => {
             conn.execute_batch(MIGRATE_V7)?;
-            conn.pragma_update(None, "user_version", 7)?;
+            conn.execute_batch(MIGRATE_V8)?;
+            conn.pragma_update(None, "user_version", 8)?;
+        }
+        7 => {
+            conn.execute_batch(MIGRATE_V8)?;
+            conn.pragma_update(None, "user_version", 8)?;
         }
         _ => {}
     }
@@ -292,6 +308,8 @@ pub struct Subscription {
     pub created_at: i64,
     /// false = 已退订的历史记录（保留供一键重订阅），连接时只重订阅 true 的行
     pub active: bool,
+    /// 别名备注（仅订阅列表展示用，不影响 broker 下发；空串 = 未设置）
+    pub alias: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -491,7 +509,7 @@ pub fn delete_connection(conn: &Connection, id: &str) -> Result<(), rusqlite::Er
 /// 返回活跃 + 历史全部记录；活跃在前、各按创建序
 pub fn list_subscriptions(conn: &Connection, connection_id: &str) -> Result<Vec<Subscription>, rusqlite::Error> {
     let mut stmt = conn.prepare(
-        "SELECT id, connection_id, topic, qos, color, created_at, active FROM subscriptions WHERE connection_id = ?1 ORDER BY active DESC, created_at ASC",
+        "SELECT id, connection_id, topic, qos, color, created_at, active, alias FROM subscriptions WHERE connection_id = ?1 ORDER BY active DESC, created_at ASC",
     )?;
     let rows = stmt.query_map(params![connection_id], |row| {
         Ok(Subscription {
@@ -502,6 +520,7 @@ pub fn list_subscriptions(conn: &Connection, connection_id: &str) -> Result<Vec<
             color: row.get(4)?,
             created_at: row.get(5)?,
             active: row.get::<_, i64>(6)? != 0,
+            alias: row.get(7)?,
         })
     })?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -521,10 +540,11 @@ pub fn add_subscription(
         color: String::new(),
         created_at: now_ms(),
         active: true,
+        alias: String::new(),
     };
     conn.execute(
-        "INSERT INTO subscriptions (id, connection_id, topic, qos, color, created_at, active) VALUES (?1,?2,?3,?4,?5,?6,?7)",
-        params![sub.id, sub.connection_id, sub.topic, sub.qos as i64, sub.color, sub.created_at, sub.active as i64],
+        "INSERT INTO subscriptions (id, connection_id, topic, qos, color, created_at, active, alias) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+        params![sub.id, sub.connection_id, sub.topic, sub.qos as i64, sub.color, sub.created_at, sub.active as i64, sub.alias],
     )?;
     Ok(sub)
 }
@@ -544,6 +564,12 @@ pub fn set_subscription_active(
         ),
         None => conn.execute("UPDATE subscriptions SET active = ?1 WHERE id = ?2", params![active as i64, id]),
     }?;
+    Ok(())
+}
+
+/// 设置订阅别名备注（空串 = 清除）
+pub fn rename_subscription(conn: &Connection, id: &str, alias: &str) -> Result<(), rusqlite::Error> {
+    conn.execute("UPDATE subscriptions SET alias = ?1 WHERE id = ?2", params![alias, id])?;
     Ok(())
 }
 
@@ -933,6 +959,51 @@ mod tests {
             payload_binary: false,
             ts,
         }
+    }
+
+    #[test]
+    fn subscription_alias_roundtrip() {
+        let conn = memory_db();
+        let sub = add_subscription(&conn, "c1", "sensor/#", 1).unwrap();
+        assert_eq!(sub.alias, "");
+        rename_subscription(&conn, &sub.id, "温度").unwrap();
+        let subs = list_subscriptions(&conn, "c1").unwrap();
+        assert_eq!(subs.len(), 1);
+        assert_eq!(subs[0].alias, "温度");
+        // 空串 = 清除别名
+        rename_subscription(&conn, &sub.id, "").unwrap();
+        assert_eq!(list_subscriptions(&conn, "c1").unwrap()[0].alias, "");
+    }
+
+    #[test]
+    fn migrate_v7_to_v8_adds_alias() {
+        let conn = Connection::open_in_memory().unwrap();
+        register_topic_match(&conn).unwrap();
+        // v7 形态：subscriptions 尚无 alias 列
+        conn.execute_batch(
+            r#"
+            CREATE TABLE subscriptions (
+              id TEXT PRIMARY KEY,
+              connection_id TEXT NOT NULL,
+              topic TEXT NOT NULL,
+              qos INTEGER NOT NULL DEFAULT 0,
+              color TEXT NOT NULL DEFAULT '',
+              created_at INTEGER NOT NULL,
+              active INTEGER NOT NULL DEFAULT 1
+            );
+            INSERT INTO subscriptions (id, connection_id, topic, qos, created_at, active)
+              VALUES ('s1', 'c1', 'a/#', 1, 1, 1);
+            PRAGMA user_version = 7;
+            "#,
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        let ver: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(ver, 8);
+        let subs = list_subscriptions(&conn, "c1").unwrap();
+        assert_eq!(subs.len(), 1);
+        assert_eq!(subs[0].topic, "a/#");
+        assert_eq!(subs[0].alias, "");
     }
 
     #[test]

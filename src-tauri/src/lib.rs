@@ -52,6 +52,7 @@ pub fn run() {
             commands::subscription_list,
             commands::subscription_add,
             commands::subscription_set_active,
+            commands::subscription_rename,
             commands::subscription_delete,
             commands::connect,
             commands::disconnect,

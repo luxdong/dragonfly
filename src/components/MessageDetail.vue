@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from '../i18n'
+import { jsonPrettyColored, jsonToHtml } from '../jsonHighlight'
 import { useAppStore } from '../stores/app'
 import type { MessageRecord } from '../types'
 import Dialog from './ui/Dialog.vue'
@@ -32,6 +33,14 @@ const displayPayload = computed(() => {
     }
   }
   return m.payload
+})
+
+/** JSON 时着色渲染（JSON 模式 = pretty + 着色，RAW 模式 = 原文着色）；null 走纯文本 */
+const payloadHtml = computed<string | null>(() => {
+  const m = props.message
+  if (!m || m.payloadBinary || !isJson.value) return null
+  // isJson 已验证可解析，JSON 模式下 jsonPrettyColored 必然成功
+  return pretty.value ? jsonPrettyColored(m.payload) : jsonToHtml(m.payload)
 })
 
 const payloadSize = computed(() => {
@@ -75,7 +84,8 @@ function fmtTime(ts: number) {
         </template>
         <button class="btn btn-sm copy" @click="copy">{{ t('common.copy') }}</button>
       </div>
-      <pre class="payload-view">{{ displayPayload }}</pre>
+      <pre v-if="payloadHtml" class="payload-view" v-html="payloadHtml" />
+      <pre v-else class="payload-view">{{ displayPayload }}</pre>
     </div>
   </Dialog>
 </template>

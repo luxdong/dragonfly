@@ -2,6 +2,7 @@
 import { ref, watch } from 'vue'
 import { useI18n } from '../i18n'
 import { useConnStore } from '../stores/connections'
+import JsonTextarea from './JsonTextarea.vue'
 import TopicCombo from './TopicCombo.vue'
 
 const { t } = useI18n()
@@ -19,7 +20,8 @@ watch(
 const PUB_H_KEY = 'dragonfly.pubPayloadHeight'
 const MIN_PAYLOAD_H = 72
 const MIN_LIST_H = 160 // 消息列表至少保留的高度
-// 0 = 未调过，保持默认 4 行
+/** 未拖拽过时的默认高度（原 textarea rows=4 的量级） */
+const DEFAULT_PAYLOAD_H = 94
 const payloadH = ref(Math.max(0, Number(localStorage.getItem(PUB_H_KEY)) || 0))
 
 const pubEl = ref<HTMLElement | null>(null)
@@ -33,7 +35,8 @@ function onHandleDown(e: MouseEvent) {
   if (!connected()) return
   e.preventDefault()
   const startY = e.clientY
-  const startH = payloadH.value || (pubEl.value?.querySelector('textarea') as HTMLElement | null)?.offsetHeight || MIN_PAYLOAD_H
+  // JsonTextarea 根容器即滚动容器，高度以它为准
+  const startH = payloadH.value || (pubEl.value?.querySelector('.json-ta') as HTMLElement | null)?.clientHeight || DEFAULT_PAYLOAD_H
   // 上限 = 当前高度 + 消息列表可让出的空间（previousElementSibling 即 .ws-body）
   const body = pubEl.value?.previousElementSibling as HTMLElement | null
   const maxH = startH + Math.max(0, (body?.clientHeight ?? 0) - MIN_LIST_H)
@@ -81,12 +84,10 @@ async function send() {
       </button>
     </div>
     <div class="payload-wrap">
-      <textarea
+      <JsonTextarea
         v-model="connStore.draft.payload"
-        class="field-textarea payload"
-        rows="4"
-        spellcheck="false"
-        :style="payloadH ? { height: payloadH + 'px' } : undefined"
+        class="payload"
+        :style="{ height: (payloadH || DEFAULT_PAYLOAD_H) + 'px' }"
         :placeholder="t('pub.payloadPlaceholder')"
         :disabled="!connected()"
         @keydown.ctrl.enter.prevent="send"
