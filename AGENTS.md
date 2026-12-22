@@ -70,7 +70,7 @@ cargo run --example db_dump   # 只读打印本地数据库版本与表结构
 - 所有用户可见文案走 `useI18n().t('key')`，**同时在 `zh` 和 `en` 两个字典中添加 key**；插值格式为 `t('update.newFound', { v })` 对应文案里的 `{v}`。
 - 新增后端调用：先在 `src/types.ts` 定义/复用类型，再在 `src/api.ts` 添加封装，组件和 store 不直接 `invoke`。
 - 组件的持久化 UI 偏好使用 `localStorage`，key 以 `dragonfly.` 开头（如 `dragonfly.sidebarCollapsed`）；业务设置走 SQLite（`settings_get` / `settings_set`）。
-- 消息列表必须继续使用 `VirtualList`（定高虚拟滚动）。修改消息渲染时保持 `itemHeight` 固定，不要改成一次性渲染全量数组。
+- 消息列表必须继续使用 `VirtualList`（虚拟滚动：行高由 ResizeObserver 实测缓存、`itemHeight` 仅作未实测行的估算兜底，用户已确认放弃定高模式）。可以改行高策略，但**绝不可改成一次性渲染全量数组**；prepend 用 `captureAnchor` 锚定，同 key 行内容形态变化（如格式化开关）必须 `clearHeights()` 后再渲染。
 - 路由使用 hash history：`/workspace`、`/workspace/:id`、`/settings`。
 
 ## Rust 约定
@@ -85,7 +85,7 @@ cargo run --example db_dump   # 只读打印本地数据库版本与表结构
 ## 数据库与迁移
 
 - 数据目录：`%APPDATA%/com.dragonfly.desktop/dragonfly.db`（WAL；首启动自动从旧 `com.mqttxx.desktop/mqttxx.db` 迁移）。
-- 当前 `user_version = 8`。表：`connections`、`subscriptions`、`messages`、`settings`、`publish_history`。
+- 当前 `user_version = 10`。表：`connections`、`subscriptions`、`messages`、`settings`、`publish_history`、`env_vars`、`rules`、`rule_runs`（v9 加 `publish_history.alias` + `env_vars`，v10 加 `messages.origin` + 规则两表）。
 - **新增字段/表的完整步骤**（缺一不可）：
   1. 更新 `SCHEMA_LATEST`（新库直接建到最新结构）
   2. 新增 `MIGRATE_VN` 语句

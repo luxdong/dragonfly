@@ -15,10 +15,12 @@
 //! - ws/wss：rumqttc 要求 broker_addr 传完整 ws:// 或 wss:// URL（含路径）
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use chrono::Local;
 use rumqttc::{
     AsyncClient, Event, EventLoop, Incoming, LastWill, MqttOptions, QoS, TlsConfiguration, Transport,
 };
@@ -26,7 +28,8 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::db::{self, ConnectionProfile, Db, MessageRecord, Subscription};
+use crate::db::{self, ConnectionProfile, Db, MessageRecord, Rule, Subscription};
+use crate::schedule;
 
 const EVENT_STATUS: &str = "conn-status";
 const EVENT_MESSAGES: &str = "messages";
@@ -86,6 +89,8 @@ pub enum ConnCmd {
         reply: oneshot::Sender<Result<(), String>>,
     },
     Disconnect,
+    /// 规则增删改/启停后重载本连接的定时规则（引擎按最新表继续调度）
+    ReloadRules,
 }
 
 pub struct MqttManager {
@@ -617,6 +622,258 @@ fn flush_buffer(app: &AppHandle, id: &str, buffer: &mut Vec<MessageRecord>) {
     }
 }
 
+// ---------------------------------------------------------------- 定时发送引擎
+
+/// `${seq}` 自增序号：全局内存计数，从 1 起，应用重启归零（与前端说明一致）
+static ENGINE_SEQ: AtomicU64 = AtomicU64::new(0);
+/// xorshift64 状态（随机数生成用，避免引入 rand 依赖）
+static RNG_STATE: AtomicU64 = AtomicU64::new(0);
+
+/// 每连接引擎的常驻状态：规则表 + 环境变量缓存（规则/环境变量变更后经 ReloadRules 重载）
+struct EngineState {
+    rules: Vec<Rule>,
+    env: HashMap<String, String>,
+}
+
+fn load_engine_state(app: &AppHandle, id: &str) -> EngineState {
+    let state = app.state::<Db>();
+    let conn = state.0.lock().unwrap();
+    let rules = db::list_rules(&conn, id).unwrap_or_default();
+    let env = db::list_env_vars(&conn)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|v| (v.key, v.value))
+        .collect();
+    EngineState { rules, env }
+}
+
+/// 引擎秒级 tick：到点的启用规则逐条处理。
+/// - 未连接：记 skipped 并推进 next_fire（断线不排队、不投递）
+/// - payload/topic 含未定义的环境变量：记 error 并推进（不发送）
+/// - 已连接：真实发送，成功写 run(ok)+累计次数+进消息列表(origin=1，不进发布历史)；
+///   失败写 run(error) 并推进 next_fire 防紧循环
+/// - interval 参数带 maxRuns 且达到上限：发送成功后自动停用
+async fn engine_tick(
+    app: &AppHandle,
+    id: &str,
+    client: &ClientHandle,
+    eng: &mut EngineState,
+    connected: bool,
+    buffer: &mut Vec<MessageRecord>,
+) {
+    if eng.rules.is_empty() {
+        return;
+    }
+    let now = db::now_ms();
+    let due: Vec<Rule> = eng
+        .rules
+        .iter()
+        .filter(|r| r.enabled && r.next_fire_ts.map_or(false, |t| t <= now))
+        .cloned()
+        .collect();
+    for rule in due {
+        let next = schedule::next_fire_ts(&rule.sched_kind, &rule.sched_cfg, now);
+        let state = app.state::<Db>();
+
+        if !connected {
+            let conn = state.0.lock().unwrap();
+            let _ = db::insert_rule_run(&conn, rule.id, now, "skipped", "connection offline");
+            let _ = db::touch_rule_next_fire(&conn, rule.id, next);
+            drop(conn);
+            sync_rule_local(eng, &rule, false, next);
+            continue;
+        }
+
+        let (topic, miss_t) = resolve_dyn(&rule.topic, &eng.env);
+        let (payload, miss_p) = resolve_dyn(&rule.payload, &eng.env);
+        let mut missing = miss_t;
+        for m in miss_p {
+            if !missing.contains(&m) {
+                missing.push(m);
+            }
+        }
+        if !missing.is_empty() {
+            let detail = format!("undefined env: {}", missing.join(", "));
+            let conn = state.0.lock().unwrap();
+            let _ = db::insert_rule_run(&conn, rule.id, now, "error", &detail);
+            let _ = db::touch_rule_next_fire(&conn, rule.id, next);
+            drop(conn);
+            eprintln!("[mqtt:{id}] rule '{}' skipped: {detail}", rule.name);
+            sync_rule_local(eng, &rule, false, next);
+            continue;
+        }
+
+        let res = send_publish(client, topic.clone(), rule.qos, rule.retain, payload.clone().into_bytes()).await;
+        let now2 = db::now_ms();
+        let next2 = schedule::next_fire_ts(&rule.sched_kind, &rule.sched_cfg, now2);
+        let max_runs = serde_json::from_str::<serde_json::Value>(&rule.sched_cfg)
+            .ok()
+            .and_then(|v| v.get("maxRuns").and_then(|x| x.as_i64()));
+        let will_pause = res.is_ok() && max_runs.map_or(false, |m| rule.run_count + 1 >= m);
+        {
+            let conn = state.0.lock().unwrap();
+            match &res {
+                Ok(()) => {
+                    let detail = if will_pause { "max runs reached, auto paused" } else { "" };
+                    let _ = db::insert_rule_run(&conn, rule.id, now2, "ok", detail);
+                    if will_pause {
+                        let _ = db::set_rule_enabled(&conn, rule.id, false, None);
+                    } else {
+                        let _ = db::touch_rule_fired(&conn, rule.id, next2);
+                    }
+                }
+                Err(e) => {
+                    let _ = db::insert_rule_run(&conn, rule.id, now2, "error", &e.to_string());
+                    let _ = db::touch_rule_next_fire(&conn, rule.id, next2);
+                }
+            }
+        }
+        match &res {
+            Ok(()) => {
+                buffer.push(MessageRecord {
+                    id: 0,
+                    connection_id: id.to_string(),
+                    direction: 1,
+                    topic,
+                    qos: rule.qos,
+                    retain: rule.retain,
+                    payload,
+                    payload_binary: false,
+                    ts: now2,
+                    origin: 1,
+                });
+                if buffer.len() >= FLUSH_AT {
+                    flush_buffer(app, id, buffer);
+                }
+            }
+            Err(e) => {
+                eprintln!("[mqtt:{id}] rule '{}' publish failed: {e}", rule.name);
+            }
+        }
+        sync_rule_local(eng, &rule, res.is_ok(), next2);
+    }
+}
+
+/// 同步本地规则副本（DB 已写回，本地不再用旧 next_fire/enabled 触发）
+fn sync_rule_local(eng: &mut EngineState, fired: &Rule, success: bool, next_fire_ts: Option<i64>) {
+    if let Some(lr) = eng.rules.iter_mut().find(|x| x.id == fired.id) {
+        if success {
+            lr.run_count += 1;
+        }
+        lr.next_fire_ts = next_fire_ts;
+        let max_runs = serde_json::from_str::<serde_json::Value>(&lr.sched_cfg)
+            .ok()
+            .and_then(|v| v.get("maxRuns").and_then(|x| x.as_i64()));
+        if success && max_runs.map_or(false, |m| lr.run_count >= m) {
+            lr.enabled = false;
+        }
+    }
+}
+
+fn rand_below(n: u64) -> u64 {
+    if n <= 1 {
+        return 0;
+    }
+    let mut s = RNG_STATE.load(Ordering::Relaxed);
+    if s == 0 {
+        s = (db::now_ms() as u64) ^ 0x9E37_79B9_7F4A_7C15 | 1;
+    }
+    s ^= s << 13;
+    s ^= s >> 7;
+    s ^= s << 17;
+    RNG_STATE.store(s, Ordering::Relaxed);
+    s % n
+}
+
+const ALNUM: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+
+/// 引擎侧动态值解析：与前端 src/dynValues.ts 同文法（${name} / ${name:arg}）。
+/// 未知生成器/非法参数原样保留；`${env.key}` 缺失时原样保留并把 key 收集进 missing。
+fn resolve_dyn(text: &str, env: &HashMap<String, String>) -> (String, Vec<String>) {
+    let mut out = String::with_capacity(text.len());
+    let mut missing: Vec<String> = Vec::new();
+    let bytes = text.as_bytes();
+    let mut from = 0usize;
+    let mut i = 0usize;
+    while i + 1 < bytes.len() {
+        if bytes[i] == b'$' && bytes[i + 1] == b'{' {
+            if let Some(end) = text[i + 2..].find('}') {
+                let content_end = i + 2 + end;
+                out.push_str(&text[from..i]);
+                let content = &text[i + 2..content_end];
+                match resolve_one(content, env, &mut missing) {
+                    Some(v) => out.push_str(&v),
+                    None => out.push_str(&text[i..=content_end]),
+                }
+                i = content_end + 1;
+                from = i;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out.push_str(&text[from..]);
+    (out, missing)
+}
+
+fn resolve_one(content: &str, env: &HashMap<String, String>, missing: &mut Vec<String>) -> Option<String> {
+    let (name, arg) = match content.split_once(':') {
+        Some((n, a)) => (n.trim(), a.trim()),
+        None => (content.trim(), ""),
+    };
+    match name {
+        "env" => {
+            if arg.is_empty() {
+                return None;
+            }
+            match env.get(arg) {
+                Some(v) => Some(v.clone()),
+                None => {
+                    if !missing.iter().any(|m| m == arg) {
+                        missing.push(arg.to_string());
+                    }
+                    None
+                }
+            }
+        }
+        "uuid" => Some(uuid::Uuid::new_v4().to_string()),
+        "number" => {
+            // rsplit_once 兼容负数下限（"-10-10" → min=-10, max=10）
+            let (lo, hi) = if arg.is_empty() {
+                (0, 100)
+            } else {
+                let (a, b) = arg.rsplit_once('-')?;
+                let mut lo: i64 = a.trim().parse().ok()?;
+                let mut hi: i64 = b.trim().parse().ok()?;
+                if lo > hi {
+                    std::mem::swap(&mut lo, &mut hi);
+                }
+                (lo, hi)
+            };
+            Some((lo + rand_below((hi - lo + 1) as u64) as i64).to_string())
+        }
+        "string" => {
+            let len: usize = if arg.is_empty() { 8 } else { arg.parse().ok()? };
+            let len = len.clamp(1, 1024);
+            let mut s = String::with_capacity(len);
+            for _ in 0..len {
+                s.push(ALNUM[rand_below(ALNUM.len() as u64) as usize] as char);
+            }
+            Some(s)
+        }
+        "seq" => Some(ENGINE_SEQ.fetch_add(1, Ordering::Relaxed).to_string()),
+        "date" => Some(Local::now().format("%Y-%m-%d").to_string()),
+        "time" => Some(Local::now().format("%H:%M:%S").to_string()),
+        "datetime" => Some(Local::now().format("%Y-%m-%d %H:%M:%S").to_string()),
+        "timestamp" => match arg {
+            "s" => Some((db::now_ms() / 1000).to_string()),
+            "" | "ms" => Some(db::now_ms().to_string()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 async fn run_connection(
     app: AppHandle,
     id: String,
@@ -643,11 +900,24 @@ async fn run_connection(
     let mut ever_connected = false;
     let mut terminal_status = "disconnected";
 
+    // 定时引擎：上线先结算断线期间过期的启用规则（补 skipped + 推进 next_fire），再载入规则与环境变量
+    {
+        let state = app.state::<Db>();
+        let conn = state.0.lock().unwrap();
+        let _ = db::mark_stale_rules_skipped(&conn, &id, db::now_ms());
+    }
+    let mut engine = load_engine_state(&app, &id);
+    // 已连接标志：网络层确认 CONNACK 后才投递定时消息；未连接时到点任务记 skipped
+    let mut connected = false;
+    let mut eng_tick = tokio::time::interval(Duration::from_millis(1000));
+    eng_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
     loop {
         tokio::select! {
             ev = ev_rx.recv() => match ev {
                 Some(LoopEvent::Connected) => {
                     err_streak = 0;
+                    connected = true;
                     mgr.emit_status(&id, "connected", None);
                     if profile.auto_resub {
                         for (topic, qos) in &live_subs {
@@ -676,12 +946,14 @@ async fn run_connection(
                         payload: text,
                         payload_binary: binary,
                         ts: db::now_ms(),
+                        origin: 0,
                     });
                     if buffer.len() >= FLUSH_AT {
                         flush_buffer(&app, &id, &mut buffer);
                     }
                 }
                 Some(LoopEvent::BrokerDisconnect) => {
+                    connected = false;
                     mgr.emit_status(&id, "reconnecting", Some("broker disconnected".into()));
                 }
                 Some(LoopEvent::Error(e)) => {
@@ -717,6 +989,7 @@ async fn run_connection(
                                 payload: text,
                                 payload_binary: binary,
                                 ts: db::now_ms(),
+                                origin: 0,
                             });
                             if buffer.len() >= FLUSH_AT {
                                 flush_buffer(&app, &id, &mut buffer);
@@ -748,12 +1021,18 @@ async fn run_connection(
                         let _ = send_disconnect(&client).await;
                         break;
                     }
+                    ConnCmd::ReloadRules => {
+                        engine = load_engine_state(&app, &id);
+                    }
                 }
             }
             _ = flush.tick() => {
                 if !buffer.is_empty() {
                     flush_buffer(&app, &id, &mut buffer);
                 }
+            }
+            _ = eng_tick.tick() => {
+                engine_tick(&app, &id, &client, &mut engine, connected, &mut buffer).await;
             }
         }
     }

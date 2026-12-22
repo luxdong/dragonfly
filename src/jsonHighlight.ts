@@ -28,12 +28,15 @@ export function looksLikeJson(s: string): boolean {
 const TOKENIZE_CAP = 100_000
 
 /**
- * JSON token：字符串（先行分支带 `(?=\s*:)` 前瞻 = object key，冒号不进 token 保持普通色）/
+ * JSON token：动态值占位符（`${...}`，最高优先，含 JSON 字符串内部的占位符——
+ * 字符串分支用 `\$(?!\{)` 在占位符前截断，使前后引号保持字符串色）/
+ * 字符串（先行分支带 `(?=\s*:)` 前瞻 = object key，冒号不进 token 保持普通色）/
  * true|false|null / 数字。其余字符（括号、逗号、冒号等）按普通文本输出，走默认文字色。
  */
-const TOKEN_RE = /"(?:\\.|[^"\\])*"(?=\s*:)|"(?:\\.|[^"\\])*"|\b(?:true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g
+const TOKEN_RE = /\$\{[^{}]*\}|"(?:\\.|[^"\\$]|\$(?!\{))*"(?=\s*:)|"(?:\\.|[^"\\$]|\$(?!\{))*"|\b(?:true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g
 
 function classify(token: string, after: string): string {
+  if (token.startsWith('${')) return 'j-var'
   if (token.startsWith('"')) return /^\s*:/.test(after) ? 'j-key' : 'j-str'
   if (token === 'true' || token === 'false') return 'j-bool'
   if (token === 'null') return 'j-null'
@@ -110,10 +113,27 @@ export function jsonToHtml(text: string, cap = TOKENIZE_CAP): string {
   return jsonHighlightHtml(text, '', cap)
 }
 
+/** 非类 JSON 文本用：纯转义 + `${...}` 占位符着色（发布输入框非 JSON payload）。
+ * HTML 实体（&amp; 等）不含花括号，在转义后文本上匹配与原文等价 */
+export function textWithVarsHtml(text: string, cap = TOKENIZE_CAP): string {
+  if (text.length > cap) return escapeHtml(text)
+  return escapeHtml(text).replace(/\$\{[^{}]*\}/g, (m) => `<span class="j-var">${m}</span>`)
+}
+
 /** 详情弹窗用：合法 JSON → 2 空格缩进 + 着色；解析失败返回 null（调用方回退纯文本） */
 export function jsonPrettyColored(raw: string): string | null {
   try {
     return jsonToHtml(JSON.stringify(JSON.parse(raw), null, 2))
+  } catch {
+    return null
+  }
+}
+
+/** pretty 缩进文本（2 空格）；超 cap 或解析失败返回 null（调用方回退原文） */
+export function prettyJsonText(raw: string, cap = TOKENIZE_CAP): string | null {
+  if (raw.length > cap) return null
+  try {
+    return JSON.stringify(JSON.parse(raw), null, 2)
   } catch {
     return null
   }

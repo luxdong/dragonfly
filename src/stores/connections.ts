@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { api, events } from '../api'
+import { resolveDynamicValues } from '../dynValues'
 import { useI18n } from '../i18n'
 import { topicMatch } from '../mqttTopic'
 import type {
@@ -9,6 +10,8 @@ import type {
   ExportFormat,
   MessageRecord,
   PublishRecord,
+  RuleInfo,
+  RuleSaveInput,
   Subscription,
 } from '../types'
 import { useAppStore } from './app'
@@ -85,6 +88,8 @@ export const useConnStore = defineStore('connections', {
     loadingSearch: false,
     /** 每连接的发布历史（常驻面板数据源） */
     publishHistory: {} as Record<string, PublishRecord[]>,
+    /** 每连接的定时发送规则（抽屉与编辑弹窗数据源） */
+    rules: {} as Record<string, RuleInfo[]>,
     /** 未读消息数：仅累计非当前选中连接收到的新消息，选中即清零 */
     unread: {} as Record<string, number>,
     /** 发布栏草稿（PublishBar 与放大编辑层共享同一份） */
@@ -207,6 +212,8 @@ export const useConnStore = defineStore('connections', {
         }
       }
       if (this.publishHistory[id] === undefined) await this.loadPublishHistory(id)
+      // 定时任务列表：轻量查询，切换连接时总是刷新（抽屉打开即用最新数据）
+      await this.loadRules(id)
       // chip 筛选仍生效时直接进入查询态
       if (this.topicFilters[id]) void this.runSearch(id)
     },
@@ -365,7 +372,16 @@ export const useConnStore = defineStore('connections', {
       const arr = this.subs[sub.connectionId]
       if (arr) this.subs[sub.connectionId] = arr.filter((s) => s.id !== sub.id)
     },
-    async publish(input: { connectionId: string; topic: string; qos: number; retain: boolean; payload: string }) {
+    async publish(input: {
+      connectionId: string
+      topic: string
+      qos: number
+      retain: boolean
+      payload: string
+      /** 动态值场景：发布历史落模板原文，实际发送用解析值 */
+      historyTopic?: string
+      historyPayload?: string
+    }) {
       await api.publish(input)
     },
     /** 点击订阅项切换主题筛选；传入当前筛选则取消 */
@@ -501,23 +517,38 @@ export const useConnStore = defineStore('connections', {
         return false
       }
     },
-    /** 发布当前草稿；成功返回 true，失败已 toast */
+    /**
+     * 发布当前草稿；成功返回 true，失败已 toast。
+     * topic/payload 中的动态值占位符在发送前解析（实际发送解析值，发布历史落模板原文）；
+     * 引用了未定义的环境变量时中断发送并提示。
+     */
     async sendDraft(): Promise<boolean> {
       const id = this.activeId
       if (!id || this.activeStatus !== 'connected' || !this.draft.topic.trim()) return false
+      const { t } = useI18n()
+      const app = useAppStore()
+      const topic = resolveDynamicValues(this.draft.topic.trim(), app.envMap)
+      const payload = resolveDynamicValues(this.draft.payload, app.envMap)
+      const missing = [...topic.missingEnv, ...payload.missingEnv.filter((k) => !topic.missingEnv.includes(k))]
+      if (missing.length) {
+        app.toast(t('dyn.missingEnv', { names: missing.join(', ') }), 'error')
+        return false
+      }
       try {
         await this.publish({
           connectionId: id,
-          topic: this.draft.topic.trim(),
+          topic: topic.text,
           qos: this.draft.qos,
           retain: this.draft.retain,
-          payload: this.draft.payload,
+          payload: payload.text,
+          historyTopic: this.draft.topic.trim(),
+          historyPayload: this.draft.payload,
         })
         // 发布记录由 Rust 侧落库，刷新常驻面板
         await this.loadPublishHistory(id)
         return true
       } catch (e) {
-        useAppStore().toast(String(e), 'error')
+        app.toast(String(e), 'error')
         return false
       }
     },
@@ -534,11 +565,64 @@ export const useConnStore = defineStore('connections', {
         useAppStore().toast(String(e), 'error')
       }
     },
+    async loadRules(id: string) {
+      try {
+        this.rules[id] = await api.ruleList(id)
+      } catch (e) {
+        useAppStore().toast(String(e), 'error')
+      }
+    },
+    /** 保存规则（新建/编辑），成功后原地更新列表并返回最新 info */
+    async saveRule(input: RuleSaveInput): Promise<RuleInfo | null> {
+      try {
+        const info = await api.ruleSave(input)
+        const arr = this.rules[input.connectionId] ?? (this.rules[input.connectionId] = [])
+        const i = arr.findIndex((r) => r.id === info.id)
+        if (i === -1) arr.push(info)
+        else arr[i] = info
+        return info
+      } catch (e) {
+        useAppStore().toast(String(e), 'error')
+        return null
+      }
+    },
+    async deleteRule(id: number, connectionId: string) {
+      try {
+        await api.ruleDelete(id)
+        const arr = this.rules[connectionId]
+        if (arr) this.rules[connectionId] = arr.filter((r) => r.id !== id)
+        return true
+      } catch (e) {
+        useAppStore().toast(String(e), 'error')
+        return false
+      }
+    },
+    /** 启停规则（开关切换；后端同时通知引擎 ReloadRules） */
+    async toggleRule(id: number, connectionId: string, enabled: boolean) {
+      try {
+        const info = await api.ruleSetEnabled(id, enabled)
+        const arr = this.rules[connectionId]
+        if (arr) {
+          const i = arr.findIndex((r) => r.id === id)
+          if (i !== -1) arr[i] = info
+        }
+        return true
+      } catch (e) {
+        useAppStore().toast(String(e), 'error')
+        return false
+      }
+    },
     async togglePublishPinned(id: string, record: PublishRecord) {
       const next = !record.pinned
       await api.publishHistorySetPinned(record.id, next)
       record.pinned = next
       void id
+    },
+    /** 设置发布记录别名备注（空串 = 清除；原地改对象，无需重拉列表） */
+    async renamePublishHistory(record: PublishRecord, alias: string) {
+      const v = alias.trim()
+      await api.publishHistoryRename(record.id, v)
+      record.alias = v
     },
     async clearPublishHistory(id: string) {
       await api.publishHistoryClear(id)

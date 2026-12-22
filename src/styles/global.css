@@ -20,6 +20,8 @@
   --json-number: #986801;
   --json-bool: #0184bc;
   --json-null: #a626a4;
+  /* 动态值占位符 ${...}（发布侧专用 token，两主题区分） */
+  --json-var: #8250df;
 
   /* 表面 */
   --bg: #f4f6f8;
@@ -66,6 +68,7 @@
   --json-number: #d19a66;
   --json-bool: #56b6c2;
   --json-null: #c678dd;
+  --json-var: #c792ea;
 }
 
 /* JSON 语法着色共享类（src/jsonHighlight.ts 输出的 span，供消息列表/详情/发布输入框共用） */
@@ -84,6 +87,10 @@
 .j-null {
   color: var(--json-null);
   font-style: italic;
+}
+.j-var {
+  color: var(--json-var);
+  font-weight: 600;
 }
 
 /* ------------------------------------------------- base */

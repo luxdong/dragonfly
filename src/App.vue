@@ -4,6 +4,7 @@ import { useAppStore } from './stores/app'
 import { useConnStore } from './stores/connections'
 import ConnectionSidebar from './components/ConnectionSidebar.vue'
 import ConnectionForm from './components/ConnectionForm.vue'
+import TimerDrawer from './components/TimerDrawer.vue'
 import TitleBar from './components/TitleBar.vue'
 
 const appStore = useAppStore()
@@ -31,6 +32,7 @@ onMounted(async () => {
       </main>
     </div>
     <ConnectionForm v-model="formVisible" :profile="appStore.connForm.editing" />
+    <TimerDrawer />
     <div class="toast-wrap">
       <div v-for="toast in appStore.toasts" :key="toast.id" class="toast" :class="toast.type">
         {{ toast.msg }}

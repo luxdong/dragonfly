@@ -5,10 +5,12 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { api, updateEvents } from '../api'
 import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
+import { useConnStore } from '../stores/connections'
 import type { DownloadProgress } from '../types'
 
 const { t } = useI18n()
 const appStore = useAppStore()
+const connStore = useConnStore()
 const router = useRouter()
 const win = getCurrentWindow()
 
@@ -133,12 +135,33 @@ async function install() {
 const minimize = () => win.minimize()
 const toggleMaximize = () => win.toggleMaximize()
 const close = () => win.close()
+
+/** 当前连接运行中的定时任务数（抽屉入口红点） */
+const runningRules = computed(() => {
+  const id = connStore.activeId
+  const arr = id ? connStore.rules[id] ?? [] : []
+  return arr.filter((r) => r.enabled).length
+})
 </script>
 
 <template>
   <div class="titlebar">
     <!-- 品牌标识只在侧栏展示，标题栏仅保留拖拽区与窗口控制 -->
     <div class="tb-drag" data-tauri-drag-region />
+
+    <!-- 定时发送抽屉入口 -->
+    <button
+      class="tb-btn tb-clock"
+      :class="{ active: appStore.timerDrawerOpen }"
+      :title="t('timer.title')"
+      @click.stop="appStore.toggleTimerDrawer()"
+    >
+      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 7v5l3 2" />
+      </svg>
+      <span v-if="runningRules > 0" class="tb-dot run-dot" />
+    </button>
 
     <!-- 设置入口 -->
     <button class="tb-btn" :title="t('sidebar.settings')" @click="router.push('/settings')">
@@ -260,6 +283,9 @@ const close = () => win.close()
 .tb-cloud.has-update {
   color: var(--primary);
 }
+.tb-clock.active {
+  color: var(--primary);
+}
 .tb-dot {
   position: absolute;
   top: 7px;
@@ -269,6 +295,10 @@ const close = () => win.close()
   border-radius: 50%;
   background: var(--danger);
   border: 1px solid var(--panel);
+}
+/* 定时任务运行中绿点 */
+.tb-dot.run-dot {
+  background: var(--success);
 }
 .tb-bubble {
   position: absolute;

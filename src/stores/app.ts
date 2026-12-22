@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { api } from '../api'
 import { useI18n } from '../i18n'
-import type { AppSettings, ConnectionProfile, UpdateInfo } from '../types'
+import type { AppSettings, ConnectionProfile, EnvVar, UpdateInfo } from '../types'
 
 interface Toast {
   id: number
@@ -32,7 +32,19 @@ export const useAppStore = defineStore('app', {
     currentVersion: '',
     /** 可用的新版本（null = 无更新） */
     updateInfo: null as UpdateInfo | null,
+    /** 应用内环境变量（发布消息时可作动态值 ${env.key} 插入） */
+    envVars: [] as EnvVar[],
+    /** 定时发送抽屉（全局浮层，标题栏时钟入口） */
+    timerDrawerOpen: false,
   }),
+  getters: {
+    /** 环境变量的 key→value 映射（动态值解析用） */
+    envMap(state): Record<string, string> {
+      const map: Record<string, string> = {}
+      for (const v of state.envVars) map[v.key] = v.value
+      return map
+    },
+  },
   actions: {
     toggleSidebar() {
       this.sidebarCollapsed = !this.sidebarCollapsed
@@ -57,6 +69,9 @@ export const useAppStore = defineStore('app', {
       this.connForm.editing = editing
       this.connForm.visible = true
     },
+    toggleTimerDrawer() {
+      this.timerDrawerOpen = !this.timerDrawerOpen
+    },
     closeConnForm() {
       this.connForm.visible = false
       this.connForm.editing = null
@@ -74,6 +89,11 @@ export const useAppStore = defineStore('app', {
       } catch (e) {
         console.error('failed to load app version', e)
       }
+      try {
+        this.envVars = await api.envVarList()
+      } catch (e) {
+        console.error('failed to load env vars', e)
+      }
       this.applyTheme()
       // 每次启动都自动检查更新（后台静默）
       const { t } = useI18n()
@@ -88,6 +108,44 @@ export const useAppStore = defineStore('app', {
       try {
         this.settings = await api.settingsSet(patch)
         this.applyTheme()
+      } catch (e) {
+        this.toast(String(e), 'error')
+      }
+    },
+    /** 环境变量：新增（key 重复由后端报错） */
+    async addEnvVar(key: string, value: string): Promise<EnvVar | null> {
+      try {
+        const v = await api.envVarAdd(key, value)
+        this.envVars.push(v)
+        // key 排序与后端 list_env_vars 一致
+        this.envVars.sort((a, b) => a.key.localeCompare(b.key))
+        return v
+      } catch (e) {
+        this.toast(String(e), 'error')
+        return null
+      }
+    },
+    /** 环境变量：按 id 更新（失败 toast） */
+    async updateEnvVar(id: number, key: string, value: string): Promise<boolean> {
+      try {
+        await api.envVarUpdate(id, key, value)
+        const v = this.envVars.find((x) => x.id === id)
+        if (v) {
+          v.key = key
+          v.value = value
+          this.envVars.sort((a, b) => a.key.localeCompare(b.key))
+        }
+        return true
+      } catch (e) {
+        this.toast(String(e), 'error')
+        return false
+      }
+    },
+    /** 环境变量：删除 */
+    async deleteEnvVar(id: number) {
+      try {
+        await api.envVarDelete(id)
+        this.envVars = this.envVars.filter((v) => v.id !== id)
       } catch (e) {
         this.toast(String(e), 'error')
       }

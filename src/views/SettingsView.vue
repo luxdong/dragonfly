@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import { ref } from 'vue'
 import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
 import { useRouter } from 'vue-router'
+import type { EnvVar } from '../types'
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -18,6 +20,45 @@ function setMemory(v: number) {
 }
 function setAutoResub(v: boolean) {
   appStore.updateSettings({ autoResub: v })
+}
+
+// ---- 环境变量：行内即时保存（失焦提交），新增行走草稿模式（blur 提交，Esc 失焦即弃） ----
+const drafts = ref<{ key: string; value: string }[]>([])
+/** 编辑中的行在聚焦时的快照（失败回滚、避免无变化提交） */
+const envSnap = new Map<number, { key: string; value: string }>()
+
+function addDraft() {
+  drafts.value.push({ key: '', value: '' })
+}
+
+async function commitDraft(d: { key: string; value: string }) {
+  const i = drafts.value.indexOf(d)
+  if (i === -1) return
+  drafts.value.splice(i, 1)
+  if (d.key.trim()) await appStore.addEnvVar(d.key.trim(), d.value)
+}
+
+function removeDraft(d: { key: string; value: string }) {
+  const i = drafts.value.indexOf(d)
+  if (i !== -1) drafts.value.splice(i, 1)
+}
+
+function snapEnv(v: EnvVar) {
+  envSnap.set(v.id, { key: v.key, value: v.value })
+}
+
+async function commitEnv(v: EnvVar) {
+  const orig = envSnap.get(v.id)
+  envSnap.delete(v.id)
+  if (!orig) return
+  const key = v.key.trim()
+  if (key === orig.key && v.value === orig.value) return
+  const ok = await appStore.updateEnvVar(v.id, key, v.value)
+  if (ok) v.key = key
+  else {
+    v.key = orig.key
+    v.value = orig.value
+  }
 }
 </script>
 
@@ -72,6 +113,52 @@ function setAutoResub(v: boolean) {
           {{ appStore.settings.autoResub ? 'ON' : 'OFF' }}
         </button>
       </div>
+    </div>
+
+    <div class="card section">
+      <div class="s-row env-head">
+        <div>
+          <div class="s-label">{{ t('settings.envVars') }}</div>
+          <p class="env-desc">{{ t('settings.envVarsDesc') }}</p>
+        </div>
+        <button class="btn btn-sm" @click="addDraft">＋ {{ t('settings.envAdd') }}</button>
+      </div>
+      <!-- 草稿行：失焦提交（key 为空则丢弃） -->
+      <div v-for="(d, i) in drafts" :key="'d' + i" class="env-row">
+        <input
+          v-model="d.key"
+          class="field-input env-key"
+          maxlength="64"
+          :placeholder="t('settings.envKeyPlaceholder')"
+          @blur="commitDraft(d)"
+        />
+        <input
+          v-model="d.value"
+          class="field-input env-val"
+          :placeholder="t('settings.envValuePlaceholder')"
+          @blur="commitDraft(d)"
+        />
+        <button class="btn btn-ghost btn-sm env-del" @click="removeDraft(d)">✕</button>
+      </div>
+      <div v-for="v in appStore.envVars" :key="v.id" class="env-row">
+        <input
+          v-model="v.key"
+          class="field-input env-key"
+          maxlength="64"
+          :placeholder="t('settings.envKeyPlaceholder')"
+          @focus="snapEnv(v)"
+          @blur="commitEnv(v)"
+        />
+        <input
+          v-model="v.value"
+          class="field-input env-val"
+          :placeholder="t('settings.envValuePlaceholder')"
+          @focus="snapEnv(v)"
+          @blur="commitEnv(v)"
+        />
+        <button class="btn btn-ghost btn-sm env-del" :title="t('common.delete')" @click="appStore.deleteEnvVar(v.id)">✕</button>
+      </div>
+      <div v-if="!appStore.envVars.length && !drafts.length" class="env-empty">{{ t('settings.envEmpty') }}</div>
     </div>
 
     <div class="card section about">
@@ -170,5 +257,46 @@ function setAutoResub(v: boolean) {
   margin-top: 8px;
   font-size: 12px;
   color: var(--text-dim);
+}
+/* ---- 环境变量 ---- */
+.env-head .s-label {
+  line-height: 1.4;
+}
+.env-desc {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-faint);
+  font-family: var(--mono);
+}
+.env-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+.env-row:last-of-type {
+  border-bottom: none;
+}
+.env-key {
+  width: 200px;
+  flex-shrink: 0;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.env-val {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+}
+.env-del {
+  color: var(--danger);
+  flex-shrink: 0;
+}
+.env-empty {
+  text-align: center;
+  color: var(--text-faint);
+  font-size: 12px;
+  padding: 14px 0;
 }
 </style>

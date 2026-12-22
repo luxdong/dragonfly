@@ -4,9 +4,11 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use crate::db::{
-    self, ConnectionInput, ConnectionProfile, Db, MessageRecord, PublishRecord, Subscription,
+    self, ConnectionInput, ConnectionProfile, Db, EnvVar, MessageRecord, PublishRecord, RuleInfo,
+    RuleInput, Subscription,
 };
 use crate::mqtt_manager::{ConnCmd, ConnRequest, MqttManager};
+use crate::schedule;
 use crate::settings::{self, AppSettings, SettingsPatch};
 
 fn lock_db<'a>(db: &'a State<'a, Db>) -> std::sync::MutexGuard<'a, rusqlite::Connection> {
@@ -121,6 +123,12 @@ pub struct PublishInput {
     pub qos: u8,
     pub retain: bool,
     pub payload: String,
+    /// 发布历史落库用的模板原文（动态值替换场景）：None = 落实际值。
+    /// 实际发送用 topic/payload，历史存模板可使同模板重复发布只占一条历史
+    #[serde(default)]
+    pub history_topic: Option<String>,
+    #[serde(default)]
+    pub history_payload: Option<String>,
 }
 
 /// 已连接状态下在线添加订阅（同时由调用方负责持久化）
@@ -164,8 +172,10 @@ pub async fn publish(db: State<'_, Db>, mgr: State<'_, MqttManager>, input: Publ
         },
     )
     .await?;
-    // 记录发布历史（LRU 去重，独立于消息表）
-    db::insert_publish_history(&lock_db(&db), &input.connection_id, &topic, input.qos, input.retain, &input.payload)
+    // 记录发布历史（LRU 去重，独立于消息表）；动态值场景落模板原文而非实际发送值
+    let history_topic = input.history_topic.as_deref().unwrap_or(&topic);
+    let history_payload = input.history_payload.as_deref().unwrap_or(&input.payload);
+    db::insert_publish_history(&lock_db(&db), &input.connection_id, history_topic.trim(), input.qos, input.retain, history_payload)
         .map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -183,6 +193,16 @@ pub fn publish_history_list(
 #[tauri::command]
 pub fn publish_history_set_pinned(db: State<Db>, id: i64, pinned: bool) -> Result<(), String> {
     db::set_publish_history_pinned(&lock_db(&db), id, pinned).map_err(|e| e.to_string())
+}
+
+/// 设置发布记录别名备注（空串 = 清除别名）
+#[tauri::command]
+pub fn publish_history_rename(db: State<Db>, id: i64, alias: String) -> Result<(), String> {
+    let alias = alias.trim();
+    if alias.chars().count() > 100 {
+        return Err("alias is too long (max 100 characters)".into());
+    }
+    db::rename_publish_history(&lock_db(&db), id, alias).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -502,4 +522,210 @@ pub fn settings_get(db: State<Db>) -> Result<AppSettings, String> {
 #[tauri::command]
 pub fn settings_set(db: State<Db>, patch: SettingsPatch) -> Result<AppSettings, String> {
     Ok(settings::set(&lock_db(&db), patch))
+}
+
+// ---------------------------------------------------------------- env vars
+
+/// 环境变量 key 校验：非空、≤64 字符、仅 [A-Za-z0-9_.-]（key 会出现在 ${env.key} 占位符里）
+fn validate_env_key(key: &str) -> Result<(), String> {
+    if key.is_empty() {
+        return Err("environment variable key is required".into());
+    }
+    if key.chars().count() > 64 {
+        return Err("environment variable key is too long (max 64 characters)".into());
+    }
+    if !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-') {
+        return Err("environment variable key may only contain letters, digits, '_', '.' or '-'".into());
+    }
+    Ok(())
+}
+
+/// 把 UNIQUE 约束错误转为可读提示（重复 key）
+fn env_db_err(key: &str, e: rusqlite::Error) -> String {
+    if e.to_string().contains("UNIQUE") {
+        format!("environment variable '{key}' already exists")
+    } else {
+        e.to_string()
+    }
+}
+
+#[tauri::command]
+pub fn env_var_list(db: State<Db>) -> Result<Vec<EnvVar>, String> {
+    db::list_env_vars(&lock_db(&db)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn env_var_add(db: State<Db>, key: String, value: String) -> Result<EnvVar, String> {
+    let key = key.trim();
+    validate_env_key(key)?;
+    db::insert_env_var(&lock_db(&db), key, &value).map_err(|e| env_db_err(key, e))
+}
+
+#[tauri::command]
+pub fn env_var_update(db: State<Db>, id: i64, key: String, value: String) -> Result<(), String> {
+    let key = key.trim();
+    validate_env_key(key)?;
+    db::update_env_var(&lock_db(&db), id, key, &value).map_err(|e| env_db_err(key, e))
+}
+
+#[tauri::command]
+pub fn env_var_delete(db: State<Db>, id: i64) -> Result<(), String> {
+    db::delete_env_var(&lock_db(&db), id).map_err(|e| e.to_string())
+}
+
+// ---------------------------------------------------------------- rules（定时发送）
+
+/// 调度参数合法性：能算出 next_fire 才放行（单次过期 / cron 非法 / 间隔非法都在此拦下）
+fn validate_rule_input(input: &RuleInput) -> Result<(), String> {
+    let name = input.name.trim();
+    if name.is_empty() {
+        return Err("rule name is required".into());
+    }
+    if name.chars().count() > 50 {
+        return Err("rule name is too long (max 50 characters)".into());
+    }
+    let topic = input.topic.trim();
+    if topic.is_empty() {
+        return Err("topic is required".into());
+    }
+    // MQTT 规范禁止 PUBLISH 携带通配符（MQTT-3.3.2-2），到点发送同样会被 broker 断连
+    if topic.contains('+') || topic.contains('#') {
+        return Err("publish topic must not contain wildcard characters ('+' or '#')".into());
+    }
+    let now = db::now_ms();
+    match input.sched_kind.as_str() {
+        schedule::KIND_INTERVAL => {
+            let v: serde_json::Value = serde_json::from_str(&input.sched_cfg)
+                .map_err(|_| "invalid schedule config".to_string())?;
+            let every = v.get("every").and_then(|x| x.as_i64()).unwrap_or(0);
+            if !(1..=86_400).contains(&every) {
+                return Err("interval must be between 1 and 86400".into());
+            }
+            if !matches!(v.get("unit").and_then(|x| x.as_str()), Some("s") | Some("m") | Some("h")) {
+                return Err("interval unit must be s / m / h".into());
+            }
+            if let Some(max) = v.get("maxRuns") {
+                if !max.is_null() && max.as_i64().map(|n| n < 1).unwrap_or(true) {
+                    return Err("maxRuns must be a positive integer".into());
+                }
+            }
+        }
+        schedule::KIND_DAILY => {
+            let v: serde_json::Value = serde_json::from_str(&input.sched_cfg)
+                .map_err(|_| "invalid schedule config".to_string())?;
+            let times = v
+                .get("times")
+                .and_then(|x| x.as_array())
+                .ok_or("daily times required")?;
+            if times.is_empty() || times.len() > 24 {
+                return Err("daily times must contain 1-24 entries".into());
+            }
+            // 时间合法性交给 next_fire 试算（任一时刻格式非法 → None）
+            if schedule::next_fire_ts(schedule::KIND_DAILY, &input.sched_cfg, now).is_none() {
+                return Err("invalid daily time format (HH:mm[:ss])".into());
+            }
+        }
+        schedule::KIND_ONCE => {
+            let at = schedule::next_fire_ts(schedule::KIND_ONCE, &input.sched_cfg, 0)
+                .ok_or("invalid once time")?;
+            if at <= now {
+                return Err("once time must be in the future".into());
+            }
+        }
+        schedule::KIND_CRON => {
+            if schedule::next_fire_ts(schedule::KIND_CRON, &input.sched_cfg, now).is_none() {
+                return Err("invalid cron expression (sec min hour dom mon dow)".into());
+            }
+        }
+        _ => return Err("unknown schedule kind".into()),
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn rule_list(db: State<Db>, connection_id: String) -> Result<Vec<RuleInfo>, String> {
+    db::list_rule_infos(&lock_db(&db), &connection_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn rule_save(
+    db: State<'_, Db>,
+    mgr: State<'_, MqttManager>,
+    input: RuleInput,
+) -> Result<RuleInfo, String> {
+    validate_rule_input(&input)?;
+    let now = db::now_ms();
+    let next_fire = if input.enabled {
+        schedule::next_fire_ts(&input.sched_kind, &input.sched_cfg, now)
+    } else {
+        None
+    };
+    let connection_id = input.connection_id.clone();
+    let info = {
+        let conn = lock_db(&db);
+        match input.id {
+            Some(id) => {
+                db::update_rule(&conn, id, &input, next_fire).map_err(|e| e.to_string())?;
+                db::list_rule_infos(&conn, &connection_id)
+                    .map_err(|e| e.to_string())?
+                    .into_iter()
+                    .find(|r| r.rule.id == id)
+                    .ok_or_else(|| "rule not found".to_string())?
+            }
+            None => {
+                let rule = db::insert_rule(&conn, &input, next_fire).map_err(|e| e.to_string())?;
+                RuleInfo { rule, last_run_ts: None, last_status: None, last_detail: None }
+            }
+        }
+    };
+    if mgr.is_running(&connection_id) {
+        let _ = mgr.send(&connection_id, ConnCmd::ReloadRules).await;
+    }
+    Ok(info)
+}
+
+#[tauri::command]
+pub async fn rule_delete(db: State<'_, Db>, mgr: State<'_, MqttManager>, id: i64) -> Result<(), String> {
+    let connection_id = {
+        let conn = lock_db(&db);
+        let rule = db::get_rule(&conn, id).map_err(|e| e.to_string())?;
+        db::delete_rule(&conn, id).map_err(|e| e.to_string())?;
+        rule.map(|r| r.connection_id)
+    };
+    if let Some(cid) = connection_id {
+        if mgr.is_running(&cid) {
+            let _ = mgr.send(&cid, ConnCmd::ReloadRules).await;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn rule_set_enabled(
+    db: State<'_, Db>,
+    mgr: State<'_, MqttManager>,
+    id: i64,
+    enabled: bool,
+) -> Result<RuleInfo, String> {
+    let now = db::now_ms();
+    let info = {
+        let conn = lock_db(&db);
+        let rule = db::get_rule(&conn, id).map_err(|e| e.to_string())?.ok_or("rule not found")?;
+        let next_fire = if enabled {
+            schedule::next_fire_ts(&rule.sched_kind, &rule.sched_cfg, now)
+        } else {
+            None
+        };
+        db::set_rule_enabled(&conn, id, enabled, next_fire).map_err(|e| e.to_string())?;
+        db::list_rule_infos(&conn, &rule.connection_id)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|r| r.rule.id == id)
+            .ok_or_else(|| "rule not found".to_string())?
+    };
+    let cid = info.rule.connection_id.clone();
+    if mgr.is_running(&cid) {
+        let _ = mgr.send(&cid, ConnCmd::ReloadRules).await;
+    }
+    Ok(info)
 }

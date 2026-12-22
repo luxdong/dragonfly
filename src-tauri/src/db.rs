@@ -12,7 +12,7 @@ pub fn now_ms() -> i64 {
 
 // ---------------------------------------------------------------- schema
 
-/// 最新建表语句（新库直接建到最新版并标记 user_version = 8）
+/// 最新建表语句（新库直接建到最新版并标记 user_version = 10）
 const SCHEMA_LATEST: &str = r#"
 CREATE TABLE IF NOT EXISTS connections (
   id TEXT PRIMARY KEY,
@@ -65,9 +65,35 @@ CREATE TABLE IF NOT EXISTS messages (
   retain INTEGER NOT NULL DEFAULT 0,
   payload TEXT NOT NULL DEFAULT '',
   payload_binary INTEGER NOT NULL DEFAULT 0,
-  ts INTEGER NOT NULL
+  ts INTEGER NOT NULL,
+  origin INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_messages_conn_ts ON messages(connection_id, ts DESC);
+CREATE TABLE IF NOT EXISTS rules (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  connection_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  topic TEXT NOT NULL,
+  payload TEXT NOT NULL DEFAULT '',
+  qos INTEGER NOT NULL DEFAULT 0,
+  retain INTEGER NOT NULL DEFAULT 0,
+  sched_kind TEXT NOT NULL,
+  sched_cfg TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  next_fire_ts INTEGER,
+  run_count INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_rules_conn ON rules(connection_id);
+CREATE TABLE IF NOT EXISTS rule_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  rule_id INTEGER NOT NULL,
+  fire_ts INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  detail TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_rule_runs_rule ON rule_runs(rule_id, id DESC);
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -80,9 +106,15 @@ CREATE TABLE IF NOT EXISTS publish_history (
   retain INTEGER NOT NULL DEFAULT 0,
   payload TEXT NOT NULL DEFAULT '',
   ts INTEGER NOT NULL,
-  pinned INTEGER NOT NULL DEFAULT 0
+  pinned INTEGER NOT NULL DEFAULT 0,
+  alias TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_publish_history_conn ON publish_history(connection_id, ts DESC);
+CREATE TABLE IF NOT EXISTS env_vars (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  key TEXT NOT NULL UNIQUE,
+  value TEXT NOT NULL DEFAULT ''
+);
 "#;
 
 /// v1 → v2：补齐 protocol / ws_path / 双向证书 / 遗嘱消息列
@@ -141,6 +173,48 @@ const MIGRATE_V8: &str = r#"
 ALTER TABLE subscriptions ADD COLUMN alias TEXT NOT NULL DEFAULT '';
 "#;
 
+/// v8 → v9：发布记录别名备注（列表展示用，不影响 broker 下发）+ 应用内环境变量表
+/// （发布消息时可作动态值插入，如 ${env.NAME}）
+const MIGRATE_V9: &str = r#"
+ALTER TABLE publish_history ADD COLUMN alias TEXT NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS env_vars (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  key TEXT NOT NULL UNIQUE,
+  value TEXT NOT NULL DEFAULT ''
+);
+"#;
+
+/// v9 → v10：定时发送规则表 + 运行记录表 + 消息来源标记（origin=1 为定时引擎自动发送，
+/// 进消息列表带自动标记、不进发布历史）
+const MIGRATE_V10: &str = r#"
+ALTER TABLE messages ADD COLUMN origin INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS rules (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  connection_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  topic TEXT NOT NULL,
+  payload TEXT NOT NULL DEFAULT '',
+  qos INTEGER NOT NULL DEFAULT 0,
+  retain INTEGER NOT NULL DEFAULT 0,
+  sched_kind TEXT NOT NULL,
+  sched_cfg TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  next_fire_ts INTEGER,
+  run_count INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_rules_conn ON rules(connection_id);
+CREATE TABLE IF NOT EXISTS rule_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  rule_id INTEGER NOT NULL,
+  fire_ts INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  detail TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_rule_runs_rule ON rule_runs(rule_id, id DESC);
+"#;
+
 pub fn open(path: &std::path::Path) -> Result<Connection, rusqlite::Error> {
     let conn = Connection::open(path)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
@@ -155,7 +229,7 @@ fn migrate(conn: &Connection) -> Result<(), rusqlite::Error> {
     match version {
         0 => {
             conn.execute_batch(SCHEMA_LATEST)?;
-            conn.pragma_update(None, "user_version", 8)?;
+            conn.pragma_update(None, "user_version", 10)?;
         }
         1 => {
             conn.execute_batch(MIGRATE_V2)?;
@@ -165,7 +239,9 @@ fn migrate(conn: &Connection) -> Result<(), rusqlite::Error> {
             conn.execute_batch(MIGRATE_V6)?;
             conn.execute_batch(MIGRATE_V7)?;
             conn.execute_batch(MIGRATE_V8)?;
-            conn.pragma_update(None, "user_version", 8)?;
+            conn.execute_batch(MIGRATE_V9)?;
+            conn.execute_batch(MIGRATE_V10)?;
+            conn.pragma_update(None, "user_version", 10)?;
         }
         2 => {
             conn.execute_batch(MIGRATE_V3)?;
@@ -174,7 +250,9 @@ fn migrate(conn: &Connection) -> Result<(), rusqlite::Error> {
             conn.execute_batch(MIGRATE_V6)?;
             conn.execute_batch(MIGRATE_V7)?;
             conn.execute_batch(MIGRATE_V8)?;
-            conn.pragma_update(None, "user_version", 8)?;
+            conn.execute_batch(MIGRATE_V9)?;
+            conn.execute_batch(MIGRATE_V10)?;
+            conn.pragma_update(None, "user_version", 10)?;
         }
         3 => {
             conn.execute_batch(MIGRATE_V4)?;
@@ -182,29 +260,48 @@ fn migrate(conn: &Connection) -> Result<(), rusqlite::Error> {
             conn.execute_batch(MIGRATE_V6)?;
             conn.execute_batch(MIGRATE_V7)?;
             conn.execute_batch(MIGRATE_V8)?;
-            conn.pragma_update(None, "user_version", 8)?;
+            conn.execute_batch(MIGRATE_V9)?;
+            conn.execute_batch(MIGRATE_V10)?;
+            conn.pragma_update(None, "user_version", 10)?;
         }
         4 => {
             conn.execute_batch(MIGRATE_V5)?;
             conn.execute_batch(MIGRATE_V6)?;
             conn.execute_batch(MIGRATE_V7)?;
             conn.execute_batch(MIGRATE_V8)?;
-            conn.pragma_update(None, "user_version", 8)?;
+            conn.execute_batch(MIGRATE_V9)?;
+            conn.execute_batch(MIGRATE_V10)?;
+            conn.pragma_update(None, "user_version", 10)?;
         }
         5 => {
             conn.execute_batch(MIGRATE_V6)?;
             conn.execute_batch(MIGRATE_V7)?;
             conn.execute_batch(MIGRATE_V8)?;
-            conn.pragma_update(None, "user_version", 8)?;
+            conn.execute_batch(MIGRATE_V9)?;
+            conn.execute_batch(MIGRATE_V10)?;
+            conn.pragma_update(None, "user_version", 10)?;
         }
         6 => {
             conn.execute_batch(MIGRATE_V7)?;
             conn.execute_batch(MIGRATE_V8)?;
-            conn.pragma_update(None, "user_version", 8)?;
+            conn.execute_batch(MIGRATE_V9)?;
+            conn.execute_batch(MIGRATE_V10)?;
+            conn.pragma_update(None, "user_version", 10)?;
         }
         7 => {
             conn.execute_batch(MIGRATE_V8)?;
-            conn.pragma_update(None, "user_version", 8)?;
+            conn.execute_batch(MIGRATE_V9)?;
+            conn.execute_batch(MIGRATE_V10)?;
+            conn.pragma_update(None, "user_version", 10)?;
+        }
+        8 => {
+            conn.execute_batch(MIGRATE_V9)?;
+            conn.execute_batch(MIGRATE_V10)?;
+            conn.pragma_update(None, "user_version", 10)?;
+        }
+        9 => {
+            conn.execute_batch(MIGRATE_V10)?;
+            conn.pragma_update(None, "user_version", 10)?;
         }
         _ => {}
     }
@@ -325,6 +422,8 @@ pub struct MessageRecord {
     pub payload: String,
     pub payload_binary: bool,
     pub ts: i64,
+    /// 0 = 手动/普通消息，1 = 定时引擎自动发送（前端展示自动标记）
+    pub origin: u8,
 }
 
 /// 发布记录（每连接独立的发布历史，LRU 去重，容量受控；收藏不参与淘汰）
@@ -338,6 +437,17 @@ pub struct PublishRecord {
     pub payload: String,
     pub ts: i64,
     pub pinned: bool,
+    /// 别名备注（仅发布历史列表展示用；空串 = 未设置）
+    pub alias: String,
+}
+
+/// 应用内环境变量（发布消息时可作动态值 ${env.key} 插入）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvVar {
+    pub id: i64,
+    pub key: String,
+    pub value: String,
 }
 
 // ---------------------------------------------------------------- connections
@@ -500,6 +610,12 @@ pub fn delete_connection(conn: &Connection, id: &str) -> Result<(), rusqlite::Er
     conn.execute("DELETE FROM subscriptions WHERE connection_id = ?1", params![id])?;
     conn.execute("DELETE FROM messages WHERE connection_id = ?1", params![id])?;
     conn.execute("DELETE FROM publish_history WHERE connection_id = ?1", params![id])?;
+    // 定时规则连同运行记录一并清理（运行记录无 connection_id，按规则 id 删）
+    conn.execute(
+        "DELETE FROM rule_runs WHERE rule_id IN (SELECT id FROM rules WHERE connection_id = ?1)",
+        params![id],
+    )?;
+    conn.execute("DELETE FROM rules WHERE connection_id = ?1", params![id])?;
     conn.execute("DELETE FROM connections WHERE id = ?1", params![id])?;
     Ok(())
 }
@@ -585,8 +701,8 @@ pub fn insert_messages(conn: &Connection, messages: &mut [MessageRecord]) -> Res
     let tx = conn.unchecked_transaction()?;
     {
         let mut stmt = tx.prepare(
-            "INSERT INTO messages (connection_id, direction, topic, qos, retain, payload, payload_binary, ts) \
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            "INSERT INTO messages (connection_id, direction, topic, qos, retain, payload, payload_binary, ts, origin) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
         )?;
         for m in messages.iter_mut() {
             stmt.execute(params![
@@ -598,6 +714,7 @@ pub fn insert_messages(conn: &Connection, messages: &mut [MessageRecord]) -> Res
                 m.payload,
                 m.payload_binary as i64,
                 m.ts,
+                m.origin as i64,
             ])?;
             m.id = tx.last_insert_rowid();
         }
@@ -617,6 +734,7 @@ fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRecord> 
         payload: row.get(6)?,
         payload_binary: row.get::<_, i64>(7)? != 0,
         ts: row.get(8)?,
+        origin: row.get::<_, i64>(9)? as u8,
     })
 }
 
@@ -627,7 +745,7 @@ pub fn list_messages(
     limit: i64,
 ) -> Result<Vec<MessageRecord>, rusqlite::Error> {
     let mut stmt = conn.prepare(
-        "SELECT id, connection_id, direction, topic, qos, retain, payload, payload_binary, ts FROM messages \
+        "SELECT id, connection_id, direction, topic, qos, retain, payload, payload_binary, ts, origin FROM messages \
          WHERE connection_id = ?1 AND (?2 IS NULL OR ts < ?2) ORDER BY ts DESC, id DESC LIMIT ?3",
     )?;
     let rows = stmt.query_map(params![connection_id, before, limit], message_from_row)?;
@@ -790,7 +908,7 @@ pub fn search_messages(
         |r| r.get(0),
     )?;
     let mut stmt = conn.prepare(&format!(
-        "SELECT id, connection_id, direction, topic, qos, retain, payload, payload_binary, ts \
+        "SELECT id, connection_id, direction, topic, qos, retain, payload, payload_binary, ts, origin \
          FROM messages WHERE {} AND (?7 IS NULL OR ts < ?7) ORDER BY ts DESC, id DESC LIMIT ?8",
         MessageFilter::where_sql()
     ))?;
@@ -829,7 +947,7 @@ pub fn stream_messages(
     let p = filter.sql_params();
     let mut stmt = conn
         .prepare(&format!(
-            "SELECT id, connection_id, direction, topic, qos, retain, payload, payload_binary, ts \
+            "SELECT id, connection_id, direction, topic, qos, retain, payload, payload_binary, ts, origin \
              FROM messages WHERE {} ORDER BY ts ASC, id ASC",
             MessageFilter::where_sql()
         ))
@@ -904,13 +1022,19 @@ pub fn set_publish_history_pinned(conn: &Connection, id: i64, pinned: bool) -> R
     Ok(())
 }
 
+/// 设置发布记录别名备注（空串 = 清除）
+pub fn rename_publish_history(conn: &Connection, id: i64, alias: &str) -> Result<(), rusqlite::Error> {
+    conn.execute("UPDATE publish_history SET alias = ?1 WHERE id = ?2", params![alias, id])?;
+    Ok(())
+}
+
 pub fn list_publish_history(
     conn: &Connection,
     connection_id: &str,
     limit: i64,
 ) -> Result<Vec<PublishRecord>, rusqlite::Error> {
     let mut stmt = conn.prepare(
-        "SELECT id, topic, qos, retain, payload, ts, pinned FROM publish_history \
+        "SELECT id, topic, qos, retain, payload, ts, pinned, alias FROM publish_history \
          WHERE connection_id = ?1 ORDER BY ts DESC, id DESC LIMIT ?2",
     )?;
     let rows = stmt.query_map(params![connection_id, limit], |row| {
@@ -922,6 +1046,7 @@ pub fn list_publish_history(
             payload: row.get(4)?,
             ts: row.get(5)?,
             pinned: row.get::<_, i64>(6)? != 0,
+            alias: row.get(7)?,
         })
     })?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -934,6 +1059,299 @@ pub fn clear_publish_history(conn: &Connection, connection_id: &str) -> Result<(
         params![connection_id],
     )?;
     Ok(())
+}
+
+// ---------------------------------------------------------------- env vars
+
+pub fn list_env_vars(conn: &Connection) -> Result<Vec<EnvVar>, rusqlite::Error> {
+    let mut stmt = conn.prepare("SELECT id, key, value FROM env_vars ORDER BY key ASC")?;
+    let rows = stmt.query_map([], |row| {
+        Ok(EnvVar {
+            id: row.get(0)?,
+            key: row.get(1)?,
+            value: row.get(2)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// 新增环境变量（key 重复时返回 UNIQUE 约束错误，由命令层转可读提示）
+pub fn insert_env_var(conn: &Connection, key: &str, value: &str) -> Result<EnvVar, rusqlite::Error> {
+    conn.execute("INSERT INTO env_vars (key, value) VALUES (?1, ?2)", params![key, value])?;
+    let id = conn.last_insert_rowid();
+    Ok(EnvVar { id, key: key.to_string(), value: value.to_string() })
+}
+
+pub fn update_env_var(conn: &Connection, id: i64, key: &str, value: &str) -> Result<(), rusqlite::Error> {
+    conn.execute(
+        "UPDATE env_vars SET key = ?2, value = ?3 WHERE id = ?1",
+        params![id, key, value],
+    )?;
+    Ok(())
+}
+
+pub fn delete_env_var(conn: &Connection, id: i64) -> Result<(), rusqlite::Error> {
+    conn.execute("DELETE FROM env_vars WHERE id = ?1", params![id])?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------- rules（定时发送）
+
+/// 定时发送规则（sched_cfg 为 JSON 参数，语义见 schedule.rs）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rule {
+    pub id: i64,
+    pub connection_id: String,
+    pub name: String,
+    pub topic: String,
+    pub payload: String,
+    pub qos: u8,
+    pub retain: bool,
+    /// interval | daily | once | cron
+    pub sched_kind: String,
+    /// interval: {"every":30,"unit":"s|m|h","maxRuns":N?} · daily: {"times":["HH:mm:ss"]}
+    /// once: {"at":<毫秒>} · cron: {"expr":"秒 分 时 日 月 周"}
+    pub sched_cfg: String,
+    pub enabled: bool,
+    /// 引擎维护：下一次触发（None = 已停用/不再触发）
+    pub next_fire_ts: Option<i64>,
+    /// 已成功发送次数
+    pub run_count: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// 规则 + 最近一次运行结果（前端面板"上次结果"栏；无运行记录时三个 Option 均为 None）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleInfo {
+    #[serde(flatten)]
+    pub rule: Rule,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_run_ts: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_detail: Option<String>,
+}
+
+/// 新建/编辑规则的输入（校验在命令层；id None = 新建）
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleInput {
+    #[serde(default)]
+    pub id: Option<i64>,
+    pub connection_id: String,
+    pub name: String,
+    pub topic: String,
+    pub payload: String,
+    pub qos: u8,
+    pub retain: bool,
+    pub sched_kind: String,
+    pub sched_cfg: String,
+    pub enabled: bool,
+}
+
+fn rule_from_row(row: &rusqlite::Row) -> rusqlite::Result<Rule> {
+    Ok(Rule {
+        id: row.get(0)?,
+        connection_id: row.get(1)?,
+        name: row.get(2)?,
+        topic: row.get(3)?,
+        payload: row.get(4)?,
+        qos: row.get::<_, i64>(5)? as u8,
+        retain: row.get::<_, i64>(6)? != 0,
+        sched_kind: row.get(7)?,
+        sched_cfg: row.get(8)?,
+        enabled: row.get::<_, i64>(9)? != 0,
+        next_fire_ts: row.get(10)?,
+        run_count: row.get(11)?,
+        created_at: row.get(12)?,
+        updated_at: row.get(13)?,
+    })
+}
+
+const RULE_COLS: &str = "id, connection_id, name, topic, payload, qos, retain, sched_kind, sched_cfg, \
+enabled, next_fire_ts, run_count, created_at, updated_at";
+
+/// 引擎用：纯规则列表（不带运行记录）
+pub fn list_rules(conn: &Connection, connection_id: &str) -> Result<Vec<Rule>, rusqlite::Error> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {RULE_COLS} FROM rules WHERE connection_id = ?1 ORDER BY created_at ASC, id ASC"
+    ))?;
+    let rows = stmt.query_map(params![connection_id], rule_from_row)?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+pub fn get_rule(conn: &Connection, id: i64) -> Result<Option<Rule>, rusqlite::Error> {
+    let mut stmt = conn.prepare(&format!("SELECT {RULE_COLS} FROM rules WHERE id = ?1"))?;
+    let mut rows = stmt.query_map(params![id], rule_from_row)?;
+    match rows.next() {
+        Some(r) => Ok(Some(r?)),
+        None => Ok(None),
+    }
+}
+
+/// 规则列表（含最近一次运行结果，LEFT JOIN 最新 run）
+pub fn list_rule_infos(conn: &Connection, connection_id: &str) -> Result<Vec<RuleInfo>, rusqlite::Error> {
+    let mut stmt = conn.prepare(
+        "SELECT r.id, r.connection_id, r.name, r.topic, r.payload, r.qos, r.retain, r.sched_kind, \
+                r.sched_cfg, r.enabled, r.next_fire_ts, r.run_count, r.created_at, r.updated_at, \
+                rr.fire_ts, rr.status, rr.detail \
+         FROM rules r \
+         LEFT JOIN rule_runs rr ON rr.id = (SELECT id FROM rule_runs WHERE rule_id = r.id ORDER BY id DESC LIMIT 1) \
+         WHERE r.connection_id = ?1 ORDER BY r.created_at ASC, r.id ASC",
+    )?;
+    let rows = stmt.query_map(params![connection_id], |row| {
+        Ok(RuleInfo {
+            rule: Rule {
+                id: row.get(0)?,
+                connection_id: row.get(1)?,
+                name: row.get(2)?,
+                topic: row.get(3)?,
+                payload: row.get(4)?,
+                qos: row.get::<_, i64>(5)? as u8,
+                retain: row.get::<_, i64>(6)? != 0,
+                sched_kind: row.get(7)?,
+                sched_cfg: row.get(8)?,
+                enabled: row.get::<_, i64>(9)? != 0,
+                next_fire_ts: row.get(10)?,
+                run_count: row.get(11)?,
+                created_at: row.get(12)?,
+                updated_at: row.get(13)?,
+            },
+            last_run_ts: row.get(14)?,
+            last_status: row.get(15)?,
+            last_detail: row.get(16)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// 新建规则（next_fire 由调用方按 enabled 与调度参数算好传入）
+pub fn insert_rule(conn: &Connection, input: &RuleInput, next_fire_ts: Option<i64>) -> Result<Rule, rusqlite::Error> {
+    let now = now_ms();
+    conn.execute(
+        "INSERT INTO rules (connection_id, name, topic, payload, qos, retain, sched_kind, sched_cfg, enabled, next_fire_ts, run_count, created_at, updated_at) \
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0,?11,?12)",
+        params![
+            input.connection_id,
+            input.name,
+            input.topic,
+            input.payload,
+            input.qos as i64,
+            input.retain as i64,
+            input.sched_kind,
+            input.sched_cfg,
+            input.enabled as i64,
+            next_fire_ts,
+            now,
+            now,
+        ],
+    )?;
+    let id = conn.last_insert_rowid();
+    Ok(Rule {
+        id,
+        connection_id: input.connection_id.clone(),
+        name: input.name.clone(),
+        topic: input.topic.clone(),
+        payload: input.payload.clone(),
+        qos: input.qos,
+        retain: input.retain,
+        sched_kind: input.sched_kind.clone(),
+        sched_cfg: input.sched_cfg.clone(),
+        enabled: input.enabled,
+        next_fire_ts,
+        run_count: 0,
+        created_at: now,
+        updated_at: now,
+    })
+}
+
+/// 更新规则（全量覆盖调度与内容字段；next_fire 由调用方重算）
+pub fn update_rule(conn: &Connection, id: i64, input: &RuleInput, next_fire_ts: Option<i64>) -> Result<(), rusqlite::Error> {
+    conn.execute(
+        "UPDATE rules SET name=?2, topic=?3, payload=?4, qos=?5, retain=?6, sched_kind=?7, sched_cfg=?8, \
+         enabled=?9, next_fire_ts=?10, updated_at=?11 WHERE id=?1",
+        params![
+            id,
+            input.name,
+            input.topic,
+            input.payload,
+            input.qos as i64,
+            input.retain as i64,
+            input.sched_kind,
+            input.sched_cfg,
+            input.enabled as i64,
+            next_fire_ts,
+            now_ms(),
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn delete_rule(conn: &Connection, id: i64) -> Result<(), rusqlite::Error> {
+    conn.execute("DELETE FROM rule_runs WHERE rule_id = ?1", params![id])?;
+    conn.execute("DELETE FROM rules WHERE id = ?1", params![id])?;
+    Ok(())
+}
+
+/// 启停规则（next_fire 由调用方重算：启用 = 下一次触发，停用 = NULL）
+pub fn set_rule_enabled(conn: &Connection, id: i64, enabled: bool, next_fire_ts: Option<i64>) -> Result<(), rusqlite::Error> {
+    conn.execute(
+        "UPDATE rules SET enabled = ?2, next_fire_ts = ?3, updated_at = ?4 WHERE id = ?1",
+        params![id, enabled as i64, next_fire_ts, now_ms()],
+    )?;
+    Ok(())
+}
+
+/// 引擎触发后回写：刷新 next_fire、累计成功次数
+pub fn touch_rule_fired(conn: &Connection, id: i64, next_fire_ts: Option<i64>) -> Result<(), rusqlite::Error> {
+    conn.execute(
+        "UPDATE rules SET next_fire_ts = ?2, run_count = run_count + 1, updated_at = ?3 WHERE id = ?1",
+        params![id, next_fire_ts, now_ms()],
+    )?;
+    Ok(())
+}
+
+/// 仅推进 next_fire 不计成功次数（失败/跳过后防紧循环）
+pub fn touch_rule_next_fire(conn: &Connection, id: i64, next_fire_ts: Option<i64>) -> Result<(), rusqlite::Error> {
+    conn.execute(
+        "UPDATE rules SET next_fire_ts = ?2, updated_at = ?3 WHERE id = ?1",
+        params![id, next_fire_ts, now_ms()],
+    )?;
+    Ok(())
+}
+
+pub fn insert_rule_run(conn: &Connection, rule_id: i64, fire_ts: i64, status: &str, detail: &str) -> Result<(), rusqlite::Error> {
+    conn.execute(
+        "INSERT INTO rule_runs (rule_id, fire_ts, status, detail) VALUES (?1,?2,?3,?4)",
+        params![rule_id, fire_ts, status, detail],
+    )?;
+    Ok(())
+}
+
+/// 连接上线时结算断线期间过期的启用规则：各补一条 skipped 并把 next_fire 推进到未来。
+/// 返回结算的规则数。
+pub fn mark_stale_rules_skipped(conn: &Connection, connection_id: &str, now: i64) -> Result<usize, rusqlite::Error> {
+    let mut stmt = conn.prepare(
+        "SELECT id, sched_kind, sched_cfg FROM rules WHERE connection_id = ?1 AND enabled = 1 \
+         AND next_fire_ts IS NOT NULL AND next_fire_ts <= ?2",
+    )?;
+    let stale: Vec<(i64, String, String)> = stmt
+        .query_map(params![connection_id, now], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut n = 0;
+    for (id, kind, cfg) in stale {
+        insert_rule_run(conn, id, now, "skipped", "connection offline")?;
+        let next = crate::schedule::next_fire_ts(&kind, &cfg, now);
+        touch_rule_next_fire(conn, id, next)?;
+        n += 1;
+    }
+    Ok(n)
 }
 
 #[cfg(test)]
@@ -958,6 +1376,7 @@ mod tests {
             payload: payload.into(),
             payload_binary: false,
             ts,
+            origin: 0,
         }
     }
 
@@ -976,10 +1395,10 @@ mod tests {
     }
 
     #[test]
-    fn migrate_v7_to_v8_adds_alias() {
+    fn migrate_v7_chain_adds_alias() {
         let conn = Connection::open_in_memory().unwrap();
         register_topic_match(&conn).unwrap();
-        // v7 形态：subscriptions 尚无 alias 列
+        // v7 形态：subscriptions 尚无 alias 列；publish_history 尚无 alias 列（后续 v9 迁移要动它）
         conn.execute_batch(
             r#"
             CREATE TABLE subscriptions (
@@ -993,17 +1412,210 @@ mod tests {
             );
             INSERT INTO subscriptions (id, connection_id, topic, qos, created_at, active)
               VALUES ('s1', 'c1', 'a/#', 1, 1, 1);
+            CREATE TABLE publish_history (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              connection_id TEXT NOT NULL,
+              topic TEXT NOT NULL,
+              qos INTEGER NOT NULL DEFAULT 0,
+              retain INTEGER NOT NULL DEFAULT 0,
+              payload TEXT NOT NULL DEFAULT '',
+              ts INTEGER NOT NULL,
+              pinned INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE messages (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              connection_id TEXT NOT NULL,
+              direction INTEGER NOT NULL,
+              topic TEXT NOT NULL,
+              qos INTEGER NOT NULL DEFAULT 0,
+              retain INTEGER NOT NULL DEFAULT 0,
+              payload TEXT NOT NULL DEFAULT '',
+              payload_binary INTEGER NOT NULL DEFAULT 0,
+              ts INTEGER NOT NULL
+            );
             PRAGMA user_version = 7;
             "#,
         )
         .unwrap();
         migrate(&conn).unwrap();
         let ver: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(ver, 8);
+        assert_eq!(ver, 10);
         let subs = list_subscriptions(&conn, "c1").unwrap();
         assert_eq!(subs.len(), 1);
         assert_eq!(subs[0].topic, "a/#");
         assert_eq!(subs[0].alias, "");
+    }
+
+    #[test]
+    fn publish_history_alias_roundtrip() {
+        let conn = memory_db();
+        insert_publish_history(&conn, "c1", "a/b", 0, false, "hello").unwrap();
+        let rec = &list_publish_history(&conn, "c1", 10).unwrap()[0];
+        assert_eq!(rec.alias, "");
+        // 同内容重发只刷新 ts，别名保留
+        insert_publish_history(&conn, "c1", "a/b", 0, false, "hello").unwrap();
+        rename_publish_history(&conn, rec.id, "温度上报").unwrap();
+        let recs = list_publish_history(&conn, "c1", 10).unwrap();
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].alias, "温度上报");
+        // 空串 = 清除别名
+        rename_publish_history(&conn, rec.id, "").unwrap();
+        assert_eq!(list_publish_history(&conn, "c1", 10).unwrap()[0].alias, "");
+    }
+
+    #[test]
+    fn migrate_v8_to_v9_adds_alias_and_env_vars() {
+        let conn = Connection::open_in_memory().unwrap();
+        register_topic_match(&conn).unwrap();
+        // v8 形态：publish_history 尚无 alias 列、env_vars 尚未建表
+        conn.execute_batch(
+            r#"
+            CREATE TABLE publish_history (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              connection_id TEXT NOT NULL,
+              topic TEXT NOT NULL,
+              qos INTEGER NOT NULL DEFAULT 0,
+              retain INTEGER NOT NULL DEFAULT 0,
+              payload TEXT NOT NULL DEFAULT '',
+              ts INTEGER NOT NULL,
+              pinned INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT INTO publish_history (connection_id, topic, qos, retain, payload, ts, pinned)
+              VALUES ('c1', 'a/b', 0, 0, 'x', 1, 0);
+            CREATE TABLE messages (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              connection_id TEXT NOT NULL,
+              direction INTEGER NOT NULL,
+              topic TEXT NOT NULL,
+              qos INTEGER NOT NULL DEFAULT 0,
+              retain INTEGER NOT NULL DEFAULT 0,
+              payload TEXT NOT NULL DEFAULT '',
+              payload_binary INTEGER NOT NULL DEFAULT 0,
+              ts INTEGER NOT NULL
+            );
+            PRAGMA user_version = 8;
+            "#,
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        let ver: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(ver, 10);
+        let recs = list_publish_history(&conn, "c1", 10).unwrap();
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].topic, "a/b");
+        assert_eq!(recs[0].alias, "");
+        // env_vars 表可用
+        let v = insert_env_var(&conn, "DEVICE_ID", "dev-01").unwrap();
+        let vars = list_env_vars(&conn).unwrap();
+        assert_eq!(vars.len(), 1);
+        assert_eq!(vars[0].key, "DEVICE_ID");
+        assert_eq!(vars[0].value, "dev-01");
+        update_env_var(&conn, v.id, "DEVICE_ID", "dev-02").unwrap();
+        assert_eq!(list_env_vars(&conn).unwrap()[0].value, "dev-02");
+        delete_env_var(&conn, v.id).unwrap();
+        assert!(list_env_vars(&conn).unwrap().is_empty());
+    }
+
+    #[test]
+    fn env_var_rejects_duplicate_key() {
+        let conn = memory_db();
+        insert_env_var(&conn, "K", "1").unwrap();
+        assert!(insert_env_var(&conn, "K", "2").is_err());
+        let vars = list_env_vars(&conn).unwrap();
+        assert_eq!(vars.len(), 1);
+        assert_eq!(vars[0].value, "1");
+    }
+
+    fn rule_input(name: &str) -> RuleInput {
+        RuleInput {
+            id: None,
+            connection_id: "c1".into(),
+            name: name.into(),
+            topic: "thing/dev1/temp".into(),
+            payload: "{}".into(),
+            qos: 0,
+            retain: false,
+            sched_kind: crate::schedule::KIND_INTERVAL.into(),
+            sched_cfg: r#"{"every":30,"unit":"s"}"#.into(),
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn migrate_v9_to_v10_adds_rules_and_origin() {
+        let conn = Connection::open_in_memory().unwrap();
+        register_topic_match(&conn).unwrap();
+        // v9 形态：messages 尚无 origin 列，rules/rule_runs 未建表
+        conn.execute_batch(
+            r#"
+            CREATE TABLE messages (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              connection_id TEXT NOT NULL,
+              direction INTEGER NOT NULL,
+              topic TEXT NOT NULL,
+              qos INTEGER NOT NULL DEFAULT 0,
+              retain INTEGER NOT NULL DEFAULT 0,
+              payload TEXT NOT NULL DEFAULT '',
+              payload_binary INTEGER NOT NULL DEFAULT 0,
+              ts INTEGER NOT NULL
+            );
+            INSERT INTO messages (connection_id, direction, topic, payload, ts)
+              VALUES ('c1', 0, 'a/b', 'x', 1);
+            PRAGMA user_version = 9;
+            "#,
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        let ver: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(ver, 10);
+        // 存量消息 origin 回填 0 且可正常读出
+        let msgs = list_messages(&conn, "c1", None, 10).unwrap();
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].origin, 0);
+        // rules 表可用
+        let r = insert_rule(&conn, &rule_input("t"), Some(123)).unwrap();
+        assert_eq!(r.run_count, 0);
+        let infos = list_rule_infos(&conn, "c1").unwrap();
+        assert_eq!(infos.len(), 1);
+        assert!(infos[0].last_run_ts.is_none());
+    }
+
+    #[test]
+    fn rules_crud_and_runs() {
+        let conn = memory_db();
+        let r = insert_rule(&conn, &rule_input("温度上报"), Some(1000)).unwrap();
+        // 触发回写：run_count+1、next_fire 推进、最近 run 出现在列表
+        insert_rule_run(&conn, r.id, 1100, "ok", "").unwrap();
+        touch_rule_fired(&conn, r.id, Some(3000)).unwrap();
+        let infos = list_rule_infos(&conn, "c1").unwrap();
+        assert_eq!(infos.len(), 1);
+        assert_eq!(infos[0].rule.run_count, 1);
+        assert_eq!(infos[0].rule.next_fire_ts, Some(3000));
+        assert_eq!(infos[0].last_status.as_deref(), Some("ok"));
+        assert_eq!(infos[0].last_run_ts, Some(1100));
+        // 失败/跳过只推进不计次
+        insert_rule_run(&conn, r.id, 1200, "skipped", "connection offline").unwrap();
+        touch_rule_next_fire(&conn, r.id, Some(5000)).unwrap();
+        let infos = list_rule_infos(&conn, "c1").unwrap();
+        assert_eq!(infos[0].rule.run_count, 1);
+        assert_eq!(infos[0].last_status.as_deref(), Some("skipped"));
+        // 启停：停用后 next_fire 清空
+        set_rule_enabled(&conn, r.id, false, None).unwrap();
+        let rule = get_rule(&conn, r.id).unwrap().unwrap();
+        assert!(!rule.enabled);
+        assert_eq!(rule.next_fire_ts, None);
+        // 断线结算：next_fire 过期的启用规则补 skipped 并推进
+        set_rule_enabled(&conn, r.id, true, Some(500)).unwrap();
+        let n = mark_stale_rules_skipped(&conn, "c1", 10_000).unwrap();
+        assert_eq!(n, 1);
+        let rule = get_rule(&conn, r.id).unwrap().unwrap();
+        assert!(rule.next_fire_ts.unwrap() > 10_000);
+        // 编辑与删除
+        update_rule(&conn, r.id, &rule_input("改名"), Some(7000)).unwrap();
+        assert_eq!(get_rule(&conn, r.id).unwrap().unwrap().name, "改名");
+        delete_rule(&conn, r.id).unwrap();
+        assert!(get_rule(&conn, r.id).unwrap().is_none());
+        assert!(list_rule_infos(&conn, "c1").unwrap().is_empty());
     }
 
     #[test]

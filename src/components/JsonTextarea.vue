@@ -3,12 +3,13 @@
  * JSON 着色 payload 输入框：透明文字 textarea 叠在着色 <pre> 之上。
  * - 滚动收敛在外层根容器（overflow-y: auto），pre 撑开自然高度、textarea 绝对定位铺满
  *   inner，两层宽度恒等，不存在逐层滚动同步与滚动条宽度错位问题；
- * - 常驻叠层：类 JSON 着色、其余文本纯转义渲染，输入中途不会有着色开关的视觉跳变；
+ * - 常驻叠层：类 JSON 着色、其余文本纯转义 + `${...}` 动态值占位符着色，输入中途不会
+ *   有视觉跳变；
  * - 文字透明、caret 与选区保持可见；::placeholder 显式恢复色；
  * - keydown（Ctrl+Enter）经 attrs 落在根元素，由 textarea 冒泡触发，与原 textarea 等效。
  */
-import { computed, ref } from 'vue'
-import { escapeHtml, jsonToHtml, looksLikeJson } from '../jsonHighlight'
+import { computed, nextTick, ref } from 'vue'
+import { jsonToHtml, looksLikeJson, textWithVarsHtml } from '../jsonHighlight'
 
 defineProps<{
   placeholder?: string
@@ -19,10 +20,24 @@ const model = defineModel<string>({ default: '' })
 
 const taEl = ref<HTMLTextAreaElement | null>(null)
 
-const html = computed(() => (looksLikeJson(model.value) ? jsonToHtml(model.value) : escapeHtml(model.value)))
+const html = computed(() => (looksLikeJson(model.value) ? jsonToHtml(model.value) : textWithVarsHtml(model.value)))
+
+/** 在光标处插入文本（选中内容被替换），插入后光标落在新文本之后 */
+async function insertAtCursor(text: string) {
+  const ta = taEl.value
+  if (!ta) return
+  const start = ta.selectionStart ?? model.value.length
+  const end = ta.selectionEnd ?? start
+  const next = model.value.slice(0, start) + text + model.value.slice(end)
+  model.value = next
+  await nextTick()
+  ta.focus()
+  ta.setSelectionRange(start + text.length, start + text.length)
+}
 
 defineExpose({
   focus: () => taEl.value?.focus(),
+  insertAtCursor,
 })
 </script>
 

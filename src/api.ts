@@ -7,12 +7,15 @@ import type {
   ConnectionInput,
   ConnectionProfile,
   DownloadProgress,
+  EnvVar,
   ExportFormat,
   ExportResult,
   MessageBatchEvent,
   MessageRecord,
   MessageSearchPage,
   PublishRecord,
+  RuleInfo,
+  RuleSaveInput,
   Subscription,
   UpdateInfo,
 } from './types'
@@ -36,8 +39,16 @@ export const api = {
     invoke<void>('subscribe_live', { connectionId, topic, qos }),
   unsubscribeLive: (connectionId: string, topic: string) =>
     invoke<void>('unsubscribe_live', { connectionId, topic }),
-  publish: (input: { connectionId: string; topic: string; qos: number; retain: boolean; payload: string }) =>
-    invoke<void>('publish', { input }),
+  publish: (input: {
+    connectionId: string
+    topic: string
+    qos: number
+    retain: boolean
+    payload: string
+    /** 发布历史落库的模板原文（动态值替换场景），不传 = 落实际值 */
+    historyTopic?: string
+    historyPayload?: string
+  }) => invoke<void>('publish', { input }),
 
   messageList: (connectionId: string, before?: number, limit?: number) =>
     invoke<MessageRecord[]>('message_list', { connectionId, before: before ?? null, limit: limit ?? 200 }),
@@ -87,10 +98,22 @@ export const api = {
     invoke<PublishRecord[]>('publish_history_list', { connectionId, limit: limit ?? 200 }),
   publishHistorySetPinned: (id: number, pinned: boolean) =>
     invoke<void>('publish_history_set_pinned', { id, pinned }),
+  /** 设置发布记录别名备注（空串 = 清除） */
+  publishHistoryRename: (id: number, alias: string) => invoke<void>('publish_history_rename', { id, alias }),
   publishHistoryClear: (connectionId: string) => invoke<void>('publish_history_clear', { connectionId }),
 
   settingsGet: () => invoke<AppSettings>('settings_get'),
   settingsSet: (patch: Partial<AppSettings>) => invoke<AppSettings>('settings_set', { patch }),
+
+  envVarList: () => invoke<EnvVar[]>('env_var_list'),
+  envVarAdd: (key: string, value: string) => invoke<EnvVar>('env_var_add', { key, value }),
+  envVarUpdate: (id: number, key: string, value: string) => invoke<void>('env_var_update', { id, key, value }),
+  envVarDelete: (id: number) => invoke<void>('env_var_delete', { id }),
+
+  ruleList: (connectionId: string) => invoke<RuleInfo[]>('rule_list', { connectionId }),
+  ruleSave: (input: RuleSaveInput) => invoke<RuleInfo>('rule_save', { input }),
+  ruleDelete: (id: number) => invoke<void>('rule_delete', { id }),
+  ruleSetEnabled: (id: number, enabled: boolean) => invoke<RuleInfo>('rule_set_enabled', { id, enabled }),
 
   currentVersion: () => invoke<string>('current_version'),
   checkUpdate: () => invoke<UpdateInfo | null>('check_update'),

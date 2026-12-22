@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
 import { useConnStore } from '../stores/connections'
@@ -35,7 +35,10 @@ const filtered = computed(() => {
   const all = list.value
   if (!q) return all
   return all.filter(
-    (r) => r.topic.toLowerCase().includes(q) || r.payload.toLowerCase().includes(q),
+    (r) =>
+      r.topic.toLowerCase().includes(q) ||
+      r.payload.toLowerCase().includes(q) ||
+      (!!r.alias && r.alias.toLowerCase().includes(q)),
   )
 })
 
@@ -93,6 +96,40 @@ async function clearAll() {
   }
 }
 
+// ---- 别名行内编辑（与 SubscriptionsPanel 同构）：Enter/blur 保存，Esc 取消 ----
+const editingId = ref(0)
+const editValue = ref('')
+// v-for 作用域内不能用普通模板 ref（Vue 会收集成数组），用函数 ref 拿当前输入框
+let editInput: HTMLInputElement | null = null
+function setEditInput(el: unknown) {
+  editInput = (el as HTMLInputElement | null) ?? null
+}
+
+async function startEdit(r: PublishRecord) {
+  editingId.value = r.id
+  editValue.value = r.alias
+  await nextTick()
+  editInput?.focus()
+  editInput?.select()
+}
+
+async function saveEdit() {
+  if (!editingId.value) return
+  const rec = list.value.find((x) => x.id === editingId.value)
+  editingId.value = 0
+  if (!rec) return
+  if (editValue.value.trim() === rec.alias) return
+  try {
+    await connStore.renamePublishHistory(rec, editValue.value)
+  } catch (e) {
+    appStore.toast(String(e), 'error')
+  }
+}
+
+function cancelEdit() {
+  editingId.value = 0
+}
+
 function fmtTime(ts: number) {
   return new Date(ts).toLocaleTimeString('zh-CN', { hour12: false })
 }
@@ -117,15 +154,38 @@ function fmtTime(ts: number) {
           <!-- 收藏置顶 -->
           <div v-if="sections.pinnedItems.length" class="ph-section">
             <div class="ph-section-title">⭐ {{ t('ph.pinned') }}</div>
-            <div v-for="r in sections.pinnedItems" :key="'p' + r.id" class="ph-item pinned" @click="apply(r)">
-              <div class="pi-line">
-                <span class="pi-topic" :title="r.topic">{{ r.topic }}</span>
+            <div
+              v-for="r in sections.pinnedItems"
+              :key="'p' + r.id"
+              class="ph-item pinned"
+              @click="apply(r)"
+            >
+              <div v-if="editingId === r.id" class="pi-line">
+                <input
+                  :ref="setEditInput"
+                  v-model="editValue"
+                  class="field-input ph-edit"
+                  :placeholder="t('ph.aliasPlaceholder')"
+                  maxlength="100"
+                  @click.stop
+                  @keydown.enter.prevent="saveEdit"
+                  @keydown.esc.prevent="cancelEdit"
+                  @blur="saveEdit"
+                />
                 <span class="badge">Q{{ r.qos }}</span>
                 <span v-if="r.retain" class="badge retain">R</span>
               </div>
-              <div class="pi-payload">{{ r.payload }}</div>
+              <div v-else class="pi-line">
+                <!-- 有别名：只显示别名（topic/payload 不再展示，点击仍回填完整内容） -->
+                <span v-if="r.alias" class="pi-alias" :title="r.alias">{{ r.alias }}</span>
+                <span v-else class="pi-topic" :title="r.topic">{{ r.topic }}</span>
+                <span class="badge">Q{{ r.qos }}</span>
+                <span v-if="r.retain" class="badge retain">R</span>
+              </div>
+              <div v-if="!r.alias" class="pi-payload">{{ r.payload }}</div>
               <div class="pi-meta">
                 <span class="pi-time">{{ fmtTime(r.ts) }}</span>
+                <button class="star edit" :title="t('ph.rename')" @click.stop="startEdit(r)">✎</button>
                 <button class="star on" title="★" @click.stop="togglePinned(r)">★</button>
               </div>
             </div>
@@ -140,9 +200,24 @@ function fmtTime(ts: number) {
             </div>
             <div v-if="!isFolded(g.topic)">
               <div v-for="r in g.items" :key="r.id" class="ph-item" @click="apply(r)">
-                <div class="pi-payload">{{ r.payload }}</div>
+                <input
+                  v-if="editingId === r.id"
+                  :ref="setEditInput"
+                  v-model="editValue"
+                  class="field-input ph-edit"
+                  :placeholder="t('ph.aliasPlaceholder')"
+                  maxlength="100"
+                  @click.stop
+                  @keydown.enter.prevent="saveEdit"
+                  @keydown.esc.prevent="cancelEdit"
+                  @blur="saveEdit"
+                />
+                <!-- 有别名：只显示别名；无别名：payload 预览（topic 在组头） -->
+                <div v-else-if="r.alias" class="pi-alias-row" :title="r.alias">{{ r.alias }}</div>
+                <div v-else class="pi-payload">{{ r.payload }}</div>
                 <div class="pi-meta">
                   <span class="pi-time">{{ fmtTime(r.ts) }}</span>
+                  <button class="star edit" :title="t('ph.rename')" @click.stop="startEdit(r)">✎</button>
                   <button class="star" :class="{ on: r.pinned }" title="★" @click.stop="togglePinned(r)">★</button>
                 </div>
               </div>
@@ -274,6 +349,33 @@ function fmtTime(ts: number) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* 别名是唯一主文案（有别名时 topic/payload 均不展示）；品牌蓝与 UI 主色统一（方案 2，见 design/alias-preview.html） */
+.pi-alias,
+.pi-alias-row {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pi-alias-row {
+  margin-bottom: 2px;
+}
+.ph-edit {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  padding: 2px 6px;
+}
+/* 悬停显示 ✎ 编辑别名按钮 */
+.star.edit {
+  opacity: 0;
+}
+.ph-item:hover .star.edit {
+  opacity: 1;
 }
 .pi-payload {
   font-family: var(--mono);

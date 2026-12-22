@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from '../i18n'
-import { jsonHighlightHtml, looksLikeJson } from '../jsonHighlight'
+import { jsonHighlightHtml, looksLikeJson, prettyJsonText } from '../jsonHighlight'
 import { topicMatch } from '../mqttTopic'
 import { useAppStore } from '../stores/app'
 import { useConnStore, SUB_DOT_ACTIVE, SUB_DOT_INACTIVE } from '../stores/connections'
@@ -20,10 +20,12 @@ const exportOpen = ref(false)
 const timeOpen = ref(false)
 interface VirtualListHandle {
   scrollToBottom: () => void
-  scrollBy: (delta: number) => void
+  captureAnchor: (key: string | number) => void
+  clearHeights: () => void
 }
 const listRef = ref<VirtualListHandle | null>(null)
 
+/** 未实测行的估算高度（raw 气泡的自然量级；pretty 行由 ResizeObserver 实测撑开） */
 const ITEM_HEIGHT = 96
 
 const filterActive = computed(() => connStore.filterActive)
@@ -64,6 +66,21 @@ const hasEarlier = computed(() =>
 // 无筛选时导出按钮也不能误禁：内存为 0 但库里还有更早消息时仍允许导出
 const exportDisabled = computed(() => (filterActive.value ? total.value === 0 : total.value === 0 && !liveHasEarlier.value))
 
+// ---- payload 格式化开关（面板级 UI 偏好，dragonfly.* 布尔持久化） ----
+const PRETTY_KEY = 'dragonfly.msgPretty'
+const pretty = ref(localStorage.getItem(PRETTY_KEY) === '1')
+/** 筛选优先：payload 筛选词存在时 pretty 不生效（围绕命中的片段必须可见） */
+const prettyActive = computed(() => pretty.value && !payloadQ.value)
+
+function togglePretty() {
+  pretty.value = !pretty.value
+  localStorage.setItem(PRETTY_KEY, pretty.value ? '1' : '0')
+}
+
+// pretty 态进出（含筛选词路径）都伴随同 key 行的内容形态变化：
+// 渲染前清行高实测缓存，旧行高不回缩（minHeight 只增不减）会把新矮内容钉在高行上
+watch(prettyActive, () => listRef.value?.clearHeights())
+
 function clearFilter() {
   const id = connStore.activeId
   if (id) connStore.clearTopicFilter(id)
@@ -95,12 +112,12 @@ async function loadEarlier() {
     ? searchState.value?.results?.[0]?.ts
     : connStore.messages[id]?.[0]?.ts
   if (before === undefined) return
-  const beforeCount = listItems.value.length
+  // prepend 锚定当前首行：items 换代后 VirtualList 按该行新旧偏移差回滚视口
+  // （动态行高下无法按"新增条数 × 固定行高"估算 delta，改由 VirtualList 内部锚定）
+  const first = listItems.value[0]
+  if (first) listRef.value?.captureAnchor(first.id)
   if (filterActive.value) await connStore.loadSearchEarlier(id)
   else await connStore.loadHistory(id, before)
-  // prepend 后保持视口锚点
-  const delta = (listItems.value.length - beforeCount) * ITEM_HEIGHT
-  if (delta > 0) listRef.value?.scrollBy(delta)
 }
 
 async function clearAll() {
@@ -167,13 +184,38 @@ function displayPayload(m: MessageRecord, q: string): string {
  * （着色不因筛选关闭）；非 JSON 返回 null 回退模板分段渲染。气泡只有两行 clamp，
  * 无筛选词时对可见前缀 best-effort 着色；有筛选词时与纯文本路径同规则，
  * 超长 payload 围绕首个命中截取片段（displayPayload），保证 mark 落在可见区。
+ * 格式化开关打开且无筛选词时改渲染 pretty 缩进 JSON（行高随之整体加高）。
  */
 const BUBBLE_TOKENIZE_LEN = 500
+/** pretty 文本缓存（key = 原始 payload；同一 item 会被 v-if/:class 多次调用，避免重复 parse） */
+const prettyCache = new Map<string, string | null>()
+
+function prettyOf(m: MessageRecord): string | null {
+  const hit = prettyCache.get(m.payload)
+  if (hit !== undefined) return hit
+  const v = prettyJsonText(m.payload)
+  if (prettyCache.size > 500) prettyCache.clear()
+  prettyCache.set(m.payload, v)
+  return v
+}
+
 function bubblePayloadHtml(m: MessageRecord): string | null {
   if (m.payloadBinary || !looksLikeJson(m.payload)) return null
   const q = payloadQ.value
+  if (!q && prettyActive.value) {
+    // 解析失败（looksLikeJson 前缀误判）回退紧凑原文着色
+    const prettyText = prettyOf(m)
+    return prettyText
+      ? jsonHighlightHtml(prettyText, '')
+      : jsonHighlightHtml(m.payload.slice(0, BUBBLE_TOKENIZE_LEN), '')
+  }
   const text = q ? displayPayload(m, q) : m.payload.slice(0, BUBBLE_TOKENIZE_LEN)
   return jsonHighlightHtml(text, q)
+}
+
+/** 该气泡当前是否处于 pretty 展示（.b-payload 的 clamp 5 行 + pre-wrap 生效依据） */
+function isPrettyBubble(m: MessageRecord): boolean {
+  return prettyActive.value && !m.payloadBinary && looksLikeJson(m.payload) && !!prettyOf(m)
 }
 
 // ---------------------------------------------------------------- 时间范围筛选
@@ -279,6 +321,14 @@ async function doExport(format: ExportFormat) {
           <button class="menu-item" @click="doExport('csv')">{{ t('msg.exportCsv') }}</button>
         </div>
       </div>
+      <button
+        class="btn btn-sm"
+        :class="{ 'pretty-active': pretty }"
+        :title="t('msg.pretty')"
+        @click="togglePretty"
+      >
+        {{ t('msg.pretty') }}
+      </button>
       <button class="btn btn-sm" @click="listRef?.scrollToBottom()">⤓</button>
       <button class="btn btn-sm btn-danger" @click="clearAll">{{ t('msg.clear') }}</button>
     </div>
@@ -310,10 +360,11 @@ async function doExport(format: ExportFormat) {
                 >
                 <span class="badge">Q{{ item.qos }}</span>
                 <span v-if="item.retain" class="badge retain">R</span>
+                <span v-if="item.origin === 1" class="badge auto" :title="t('msg.auto')">{{ t('msg.auto') }}</span>
                 <span class="b-dir">{{ item.direction === 0 ? '↓' : '↑' }}</span>
                 <span class="b-time">{{ fmtTime(item.ts) }}</span>
               </div>
-              <div class="b-payload"
+              <div class="b-payload" :class="{ pretty: isPrettyBubble(item) }"
                 ><span v-if="bubblePayloadHtml(item)" v-html="bubblePayloadHtml(item)"
                 /><template v-else
                   ><template v-for="(seg, i) in highlight(displayPayload(item, payloadQ), payloadQ)" :key="i"
@@ -395,6 +446,16 @@ async function doExport(format: ExportFormat) {
   color: var(--primary);
   border-color: var(--primary-border);
   background: var(--primary-tint);
+}
+.pretty-active {
+  color: var(--primary);
+  border-color: var(--primary-border);
+  background: var(--primary-tint);
+}
+/* 定时引擎自动发送标记 */
+.badge.auto {
+  color: var(--primary);
+  border-color: var(--primary-border);
 }
 .time-menu {
   position: absolute;
@@ -486,8 +547,8 @@ mark.hl,
   box-shadow: var(--shadow);
   border-radius: var(--radius-md);
 }
+/* 行高由内容自然撑开（VirtualList 实测），wrapper 只给 minHeight 兜底 */
 .chat-item {
-  height: 100%;
   display: flex;
   align-items: center;
   padding: 4px 16px;
@@ -571,6 +632,15 @@ mark.hl,
   line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+/* pretty 行（格式化开关开且无筛选词）：解除基础类的 2 行 clamp，完整展示缩进 JSON
+   （行高随内容实测撑开）；pre-wrap 让缩进真实换行。raw 模式不启用，
+   避免改变原始含换行 payload 的既有渲染行为 */
+.b-payload.pretty {
+  display: block;
+  -webkit-line-clamp: unset;
+  line-clamp: unset;
+  white-space: pre-wrap;
 }
 .retain {
   color: var(--warning);

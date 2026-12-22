@@ -2,6 +2,7 @@
 import { ref, watch } from 'vue'
 import { useI18n } from '../i18n'
 import { useConnStore } from '../stores/connections'
+import DynamicValueMenu from './DynamicValueMenu.vue'
 import JsonTextarea from './JsonTextarea.vue'
 import TopicCombo from './TopicCombo.vue'
 
@@ -9,6 +10,15 @@ const { t } = useI18n()
 const connStore = useConnStore()
 
 const connected = () => connStore.activeStatus === 'connected'
+
+// 动态值插入：菜单挂body层，插入文本写入 payload 编辑器光标处
+const payloadTa = ref<InstanceType<typeof JsonTextarea> | null>(null)
+const insertBtn = ref<HTMLButtonElement | null>(null)
+const dvMenu = ref<InstanceType<typeof DynamicValueMenu> | null>(null)
+
+function toggleInsertMenu() {
+  dvMenu.value?.toggle(insertBtn.value)
+}
 
 // 切换连接：清空草稿并收起放大层
 watch(
@@ -72,6 +82,15 @@ async function send() {
       <label class="retain" :class="{ disabled: !connected() }">
         <input v-model="connStore.draft.retain" type="checkbox" :disabled="!connected()" /> {{ t('pub.retain') }}
       </label>
+      <button
+        ref="insertBtn"
+        class="btn btn-sm"
+        :disabled="!connected()"
+        :title="t('pub.insert')"
+        @click="toggleInsertMenu"
+      >
+        {{ t('pub.insert') }} ▾
+      </button>
       <button class="btn btn-sm" :disabled="!connected()" @click="connStore.formatDraftPayload()">
         {{ t('pub.format') }}
       </button>
@@ -85,6 +104,7 @@ async function send() {
     </div>
     <div class="payload-wrap">
       <JsonTextarea
+        ref="payloadTa"
         v-model="connStore.draft.payload"
         class="payload"
         :style="{ height: (payloadH || DEFAULT_PAYLOAD_H) + 'px' }"
@@ -93,6 +113,7 @@ async function send() {
         @keydown.ctrl.enter.prevent="send"
         @keydown.meta.enter.prevent="send"
       />
+      <DynamicValueMenu ref="dvMenu" @insert="(s: string) => payloadTa?.insertAtCursor(s)" />
       <button
         class="expand-btn"
         :title="t('pub.expand')"

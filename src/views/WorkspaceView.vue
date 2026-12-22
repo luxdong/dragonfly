@@ -7,6 +7,7 @@ import { useAppStore } from '../stores/app'
 import { useConnStore } from '../stores/connections'
 import Dialog from '../components/ui/Dialog.vue'
 import DragonflyLogo from '../components/DragonflyLogo.vue'
+import DynamicValueMenu from '../components/DynamicValueMenu.vue'
 import JsonTextarea from '../components/JsonTextarea.vue'
 import MessageList from '../components/MessageList.vue'
 import TopicCombo from '../components/TopicCombo.vue'
@@ -91,6 +92,12 @@ const connected = computed(() => status.value === 'connected')
 
 // ---- 放大编辑弹窗：Esc 关闭，打开时聚焦 payload，发送成功自动关闭 ----
 const ovText = ref<InstanceType<typeof JsonTextarea> | null>(null)
+const dlgInsertBtn = ref<HTMLButtonElement | null>(null)
+const dlgDvMenu = ref<InstanceType<typeof DynamicValueMenu> | null>(null)
+
+function toggleDlgInsertMenu() {
+  dlgDvMenu.value?.toggle(dlgInsertBtn.value)
+}
 
 function onDialogKey(e: KeyboardEvent) {
   if (e.key === 'Escape' && connStore.pubExpanded) connStore.closePubExpanded()
@@ -210,10 +217,20 @@ function toggleConnect() {
             @keydown.ctrl.enter.prevent="sendFromDialog"
             @keydown.meta.enter.prevent="sendFromDialog"
           />
+          <DynamicValueMenu ref="dlgDvMenu" @insert="(s: string) => ovText?.insertAtCursor(s)" />
         </div>
         <template #footer>
           <span class="dlg-hint">Ctrl+Enter {{ t('pub.send') }}</span>
           <button class="btn" @click="connStore.closePubExpanded()">{{ t('common.cancel') }}</button>
+          <button
+            ref="dlgInsertBtn"
+            class="btn"
+            :disabled="!connected"
+            :title="t('pub.insert')"
+            @click="toggleDlgInsertMenu"
+          >
+            {{ t('pub.insert') }} ▾
+          </button>
           <button class="btn" :disabled="!connected" @click="connStore.formatDraftPayload()">
             {{ t('pub.format') }}
           </button>

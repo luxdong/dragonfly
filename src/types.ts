@@ -97,6 +97,52 @@ export interface MessageRecord {
   payload: string
   payloadBinary: boolean
   ts: number
+  /** 0 = 手动/普通，1 = 定时引擎自动发送（气泡带自动标记） */
+  origin: 0 | 1
+}
+
+/** 调度类型（与 Rust schedule.rs 对应） */
+export type ScheduleKind = 'interval' | 'daily' | 'once' | 'cron'
+
+/** 定时发送规则（schedCfg 为 JSON 字符串，语义见 schedule.rs） */
+export interface ScheduledRule {
+  id: number
+  connectionId: string
+  name: string
+  topic: string
+  payload: string
+  qos: number
+  retain: boolean
+  schedKind: ScheduleKind
+  schedCfg: string
+  enabled: boolean
+  /** 引擎维护：下一次触发（null = 已停用/不再触发） */
+  nextFireTs: number | null
+  /** 已成功发送次数 */
+  runCount: number
+  createdAt: number
+  updatedAt: number
+}
+
+/** 规则 + 最近一次运行结果（面板"上次结果"栏） */
+export interface RuleInfo extends ScheduledRule {
+  lastRunTs?: number
+  lastStatus?: 'ok' | 'error' | 'skipped'
+  lastDetail?: string
+}
+
+/** 新建/编辑规则的输入（id 缺省 = 新建） */
+export interface RuleSaveInput {
+  id?: number
+  connectionId: string
+  name: string
+  topic: string
+  payload: string
+  qos: number
+  retain: boolean
+  schedKind: ScheduleKind
+  schedCfg: string
+  enabled: boolean
 }
 
 export interface PublishRecord {
@@ -107,6 +153,15 @@ export interface PublishRecord {
   payload: string
   ts: number
   pinned: boolean
+  /** 别名备注（发布历史列表展示用；空串 = 未设置） */
+  alias: string
+}
+
+/** 应用内环境变量（发布消息时可作动态值 ${env.key} 插入） */
+export interface EnvVar {
+  id: number
+  key: string
+  value: string
 }
 
 export interface UpdateInfo {

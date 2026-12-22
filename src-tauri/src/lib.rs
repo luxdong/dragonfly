@@ -1,6 +1,7 @@
 mod commands;
 pub mod db;
 pub mod mqtt_manager;
+mod schedule;
 mod settings;
 pub mod updater;
 
@@ -61,6 +62,7 @@ pub fn run() {
             commands::publish,
             commands::publish_history_list,
             commands::publish_history_set_pinned,
+            commands::publish_history_rename,
             commands::publish_history_clear,
             updater::current_version,
             updater::check_update,
@@ -73,6 +75,14 @@ pub fn run() {
             commands::pick_cert_file,
             commands::settings_get,
             commands::settings_set,
+            commands::env_var_list,
+            commands::env_var_add,
+            commands::env_var_update,
+            commands::env_var_delete,
+            commands::rule_list,
+            commands::rule_save,
+            commands::rule_delete,
+            commands::rule_set_enabled,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
