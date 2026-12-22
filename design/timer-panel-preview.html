@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8" />
+<title>定时/定频发送 · 面板形态候选</title>
+<style>
+  /* 与 src/styles/global.css 同源的 token（浅色主题） */
+  :root {
+    --primary: #2b7be6;
+    --primary-tint: rgba(43, 123, 230, 0.12);
+    --primary-border: rgba(43, 123, 230, 0.35);
+    --success: #00b17e;
+    --warning: #e6a23c;
+    --danger: #e02020;
+    --text: #1f2d3d;
+    --text-dim: #6b7684;
+    --text-faint: #9aa4ad;
+    --bg: #f4f6f8;
+    --panel: #ffffff;
+    --panel-2: #f0f2f4;
+    --border: #e0e5e9;
+    --mono: 'Cascadia Code', Consolas, 'JetBrains Mono', Menlo, monospace;
+    --radius-sm: 5px; --radius-md: 7px; --radius-lg: 10px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif; background: #d8dde2; padding: 24px; color: var(--text); }
+  h1 { font-size: 18px; margin-bottom: 4px; }
+  .tip { font-size: 13px; color: #6b7684; margin-bottom: 20px; }
+  h2 { font-size: 15px; margin: 26px 0 10px; }
+  h2 .tag { font-size: 11px; color: #fff; background: var(--primary); border-radius: 4px; padding: 2px 8px; vertical-align: 2px; margin-right: 8px; }
+  .desc { font-size: 12.5px; color: #6b7684; margin-bottom: 12px; max-width: 900px; line-height: 1.7; }
+  .frame { background: var(--bg); border: 1px solid #c8ced4; border-radius: var(--radius-lg); overflow: hidden; box-shadow: 0 8px 28px rgba(15,25,35,.14); }
+
+  /* ===== 通用小组件 ===== */
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-md); }
+  .btn { display: inline-flex; align-items: center; border: 1px solid var(--border); background: var(--panel); color: var(--text);
+         border-radius: var(--radius-sm); padding: 4px 10px; font-size: 12px; cursor: default; }
+  .btn.pri { background: var(--primary); border-color: var(--primary); color: #fff; }
+  .badge { font-size: 10px; padding: 1px 6px; border: 1px solid var(--border); border-radius: 4px; color: var(--text-faint); white-space: nowrap; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+  .dot.run { background: var(--success); }
+  .dot.pause { background: #9aa4ad; }
+  .dot.wait { background: var(--warning); }
+  .mono { font-family: var(--mono); }
+  .ok { color: var(--success); } .warn { color: var(--warning); } .dim { color: var(--text-dim); } .faint { color: var(--text-faint); }
+  /* 开关 */
+  .sw { width: 26px; height: 15px; border-radius: 8px; background: var(--border); position: relative; flex-shrink: 0; }
+  .sw::after { content: ''; position: absolute; top: 2px; left: 2px; width: 11px; height: 11px; border-radius: 50%; background: #fff; }
+  .sw.on { background: var(--primary); }
+  .sw.on::after { left: auto; right: 2px; }
+
+  /* ===== P1 左栏第三折叠块 ===== */
+  .p1 { display: flex; height: 380px; }
+  .p1 .left { width: 264px; border-right: 1px solid var(--border); background: var(--bg); padding: 8px; display: flex; flex-direction: column; gap: 8px; }
+  .p1 .stub { padding: 9px 10px; font-size: 12px; font-weight: 600; color: var(--text); display: flex; align-items: center; gap: 6px; }
+  .p1 .stub .arr { color: var(--text-faint); font-size: 10px; }
+  .p1 .stub .badge { margin-left: 2px; }
+  .p1 .stub .btn { margin-left: auto; border: none; background: transparent; color: var(--danger); padding: 0 2px; }
+  .p1 .block { flex-shrink: 0; }
+  .p1 .timer-block { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+  .p1 .tbody { overflow: hidden; flex: 1; }
+  .task-row { display: flex; align-items: center; gap: 7px; padding: 7px 6px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+              background: var(--panel); margin: 4px 2px; font-size: 12px; }
+  .task-main { flex: 1; min-width: 0; }
+  .task-name { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .task-sub { font-size: 10px; color: var(--text-faint); font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 1px; }
+  .task-next { font-size: 10px; color: var(--text-dim); font-family: var(--mono); white-space: nowrap; }
+  .p1 .thead { display: flex; align-items: center; gap: 6px; padding: 9px 10px 7px; font-size: 12px; font-weight: 600; cursor: default; }
+  .p1 .thead .btn.add { margin-left: auto; border: none; color: var(--primary); background: transparent; font-weight: 600; padding: 0 2px; }
+  .p1 .main { flex: 1; background: var(--panel); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--text-faint); font-size: 12px; }
+
+  /* ===== P2 消息区 Tab ===== */
+  .p2 { height: 360px; display: flex; flex-direction: column; padding: 10px 14px; }
+  .p2 .tabs { display: flex; align-items: center; gap: 10px; padding-bottom: 8px; }
+  .p2 .tab { font-size: 12.5px; font-weight: 600; color: var(--text-dim); padding: 4px 12px; border-radius: 6px; cursor: default; }
+  .p2 .tab.on { background: var(--primary-tint); color: var(--primary); border: 1px solid var(--primary-border); }
+  .p2 .tab .n { font-size: 10px; background: var(--panel-2); border-radius: 8px; padding: 0 6px; margin-left: 4px; }
+  .p2 .toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+  .p2 .summary { font-size: 11px; color: var(--text-faint); margin-left: auto; font-family: var(--mono); }
+  .p2 .list { flex: 1; overflow: hidden; display: flex; flex-direction: column; gap: 6px; }
+  .trow { display: flex; align-items: center; gap: 10px; padding: 8px 12px; font-size: 12px; }
+  .trow .name { width: 110px; font-weight: 600; flex-shrink: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .trow .topic { width: 150px; font-family: var(--mono); font-size: 11px; color: var(--text-dim); flex-shrink: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .trow .sched { width: 130px; flex-shrink: 0; font-size: 11px; color: var(--text-dim); display: flex; align-items: center; gap: 5px; }
+  .trow .next { width: 90px; flex-shrink: 0; font-family: var(--mono); font-size: 11px; }
+  .trow .last { flex: 1; font-size: 11px; font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .trow .ops { flex-shrink: 0; display: flex; gap: 8px; color: var(--text-faint); font-size: 12px; }
+
+  /* ===== P3 右侧抽屉 ===== */
+  .p3 { display: flex; height: 360px; }
+  .p3 .main { flex: 1; background: var(--panel); display: flex; align-items: center; justify-content: center; color: var(--text-faint); font-size: 12px; }
+  .p3 .drawer { width: 300px; border-left: 1px solid var(--border); background: var(--bg); display: flex; flex-direction: column; }
+  .p3 .dhead { display: flex; align-items: center; gap: 8px; padding: 10px 12px 8px; font-size: 12px; font-weight: 600; }
+  .p3 .dhead .badge { margin-left: 2px; }
+  .p3 .dhead .btn.add { margin-left: auto; }
+  .p3 .dbody { flex: 1; overflow: hidden; padding: 0 8px 8px; display: flex; flex-direction: column; gap: 8px; }
+  .tcard { padding: 9px 10px; }
+  .tcard .r1 { display: flex; align-items: center; gap: 7px; }
+  .tcard .r1 .name { font-size: 12px; font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tcard .r2 { font-family: var(--mono); font-size: 10.5px; color: var(--text-dim); margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tcard .r3 { display: flex; align-items: center; gap: 8px; margin-top: 5px; font-size: 10.5px; }
+  .tcard .r3 .next { color: var(--text-dim); font-family: var(--mono); flex: 1; }
+  .tcard .r3 .st { font-family: var(--mono); }
+
+  /* ===== 编辑弹窗（各方案共用） ===== */
+  .dlg-wrap { padding: 26px; display: flex; justify-content: center; background: var(--bg); }
+  .dlg { width: 560px; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: 0 8px 28px rgba(15,25,35,.18); }
+  .dlg .dhead { display: flex; align-items: center; padding: 12px 16px; font-weight: 600; font-size: 13px; border-bottom: 1px solid var(--border); }
+  .dlg .dhead .x { margin-left: auto; color: var(--text-faint); }
+  .dlg .dbody { padding: 12px 16px; display: flex; flex-direction: column; gap: 10px; }
+  .frow { display: flex; align-items: center; gap: 10px; font-size: 12px; }
+  .frow .fl { width: 64px; color: var(--text-dim); flex-shrink: 0; }
+  .fin { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel-2); color: var(--text);
+         font-size: 12px; padding: 5px 8px; flex: 1; font-family: var(--mono); }
+  .fin.text { font-family: inherit; }
+  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; }
+  .seg span { padding: 4px 14px; font-size: 12px; color: var(--text-dim); }
+  .seg span.on { background: var(--primary); color: #fff; }
+  .payload-box { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel-2); padding: 8px 10px;
+                 font-family: var(--mono); font-size: 12px; line-height: 1.6; min-height: 64px; }
+  .jv { color: #8250df; font-weight: 600; }
+  .jk { color: #e45649; } .js { color: #50a14f; } .jn { color: #986801; }
+  .dlg .dfoot { display: flex; gap: 8px; justify-content: flex-end; padding: 10px 16px 14px; }
+  .hint { font-size: 11px; color: var(--text-faint); margin-top: -4px; padding-left: 74px; }
+</style>
+</head>
+<body>
+  <h1>定时 / 定频发送 · 面板形态候选（设计稿，未实现）</h1>
+  <p class="tip">三个面板形态共用同一套任务数据与同一个编辑弹窗；先选面板形态，再定架构方案（见对话说明）。</p>
+
+  <!-- ================= P1 ================= -->
+  <h2><span class="tag">P1</span>左栏第三折叠块（原自动化设计的位置）</h2>
+  <p class="desc">左栏纵向塞不下第三块时需拖拽分配高度；优点是与其他面板一致的折叠交互、零新入口。任务行紧凑：名称 + 调度摘要 + 下次倒计时 + 开关。</p>
+  <div class="frame p1">
+    <div class="left">
+      <div class="card stub block"><span class="arr">▸</span> 订阅 <span class="badge">2</span></div>
+      <div class="card stub block"><span class="arr">▸</span> 发布记录 <span class="badge">5</span><span class="btn">🗑</span></div>
+      <div class="card timer-block">
+        <div class="thead"><span class="arr" style="color:var(--text-faint);font-size:10px">▾</span> 定时发送 <span class="badge">4</span><span class="btn add">＋ 新建</span></div>
+        <div class="tbody">
+          <div class="task-row"><span class="dot run"></span>
+            <div class="task-main"><div class="task-name">温度上报</div><div class="task-sub">每 30 秒 · thing/dev1/temp</div></div>
+            <span class="task-next">12s</span><span class="sw on"></span>
+          </div>
+          <div class="task-row"><span class="dot run"></span>
+            <div class="task-main"><div class="task-name">心跳包</div><div class="task-sub">每 5 分钟 · thing/dev1/beat</div></div>
+            <span class="task-next">3m21s</span><span class="sw on"></span>
+          </div>
+          <div class="task-row"><span class="dot pause"></span>
+            <div class="task-main"><div class="task-name">日终快照</div><div class="task-sub">每天 23:59 · thing/dev1/snap</div></div>
+            <span class="task-next">—</span><span class="sw"></span>
+          </div>
+          <div class="task-row"><span class="dot wait"></span>
+            <div class="task-main"><div class="task-name warn">单次校时（断线跳过 1 次）</div><div class="task-sub">15:00 一次 · thing/dev1/time</div></div>
+            <span class="task-next">27m</span><span class="sw on"></span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="main">（消息区 — 不变）</div>
+  </div>
+
+  <!-- ================= P2 ================= -->
+  <h2><span class="tag">P2</span>消息区顶部 Tab 切换（消息 / 定时任务）</h2>
+  <p class="desc">主区域一分为二：消息视图与定时任务视图互斥切换。空间最宽裕，能放下完整列（名称/主题/调度/下次/上次结果/操作）；代价是看消息时看不到任务状态。</p>
+  <div class="frame p2">
+    <div class="tabs">
+      <span class="tab">消息 <span class="n">128</span></span>
+      <span class="tab on">定时任务 <span class="n">4</span></span>
+      <span class="summary">运行中 2 · 已暂停 1 · 等待 1</span>
+      <span class="btn pri" style="margin-left:8px">＋ 新建任务</span>
+    </div>
+    <div class="list">
+      <div class="card trow">
+        <span class="dot run"></span><span class="name">温度上报</span><span class="topic">thing/dev1/temp</span>
+        <span class="sched">每 30 秒</span><span class="next">12s</span>
+        <span class="last"><span class="ok">✓</span> 14:32:05 · 已发 128 次</span>
+        <span class="ops">✎ ⧉ ▶暂停</span><span class="sw on"></span>
+      </div>
+      <div class="card trow">
+        <span class="dot run"></span><span class="name">心跳包</span><span class="topic">thing/dev1/beat</span>
+        <span class="sched">每 5 分钟</span><span class="next">3m21s</span>
+        <span class="last"><span class="ok">✓</span> 14:30:00 · 已发 42 次</span>
+        <span class="ops">✎ ⧉ ▶暂停</span><span class="sw on"></span>
+      </div>
+      <div class="card trow">
+        <span class="dot pause"></span><span class="name">日终快照</span><span class="topic">thing/dev1/snap</span>
+        <span class="sched">每天 23:59</span><span class="next">—</span>
+        <span class="last dim">尚未触发</span>
+        <span class="ops">✎ ⧉ ▶启动</span><span class="sw"></span>
+      </div>
+      <div class="card trow">
+        <span class="dot wait"></span><span class="name">单次校时</span><span class="topic">thing/dev1/time</span>
+        <span class="sched">15:00 一次</span><span class="next">27m</span>
+        <span class="last"><span class="warn">⚠</span> 断线跳过 1 次</span>
+        <span class="ops">✎ ⧉ ▶暂停</span><span class="sw on"></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= P3 ================= -->
+  <h2><span class="tag">P3</span>右侧独立抽屉（图标入口滑出）</h2>
+ <p class="desc">标题栏/工具栏加一个时钟图标，点击从右缘滑出 300px 抽屉，不影响主区与左栏布局；卡片式行承载更多信息（topic、上次结果、已发次数）。收起后完全无占用。</p>
+  <div class="frame p3">
+    <div class="main">（消息区 — 不变）</div>
+    <div class="drawer">
+      <div class="dhead">⏱ 定时发送 <span class="badge">运行 2 / 共 4</span><span class="btn pri add">＋</span></div>
+      <div class="dbody">
+        <div class="card tcard">
+          <div class="r1"><span class="dot run"></span><span class="name">温度上报</span><span class="sw on"></span></div>
+          <div class="r2">每 30 秒 → thing/dev1/temp</div>
+          <div class="r3"><span class="next">下次 12s</span><span class="st ok">✓ 14:32:05</span><span>✎</span></div>
+        </div>
+        <div class="card tcard">
+          <div class="r1"><span class="dot run"></span><span class="name">心跳包</span><span class="sw on"></span></div>
+          <div class="r2">每 5 分钟 → thing/dev1/beat</div>
+          <div class="r3"><span class="next">下次 3m21s</span><span class="st ok">✓ 14:30:00</span><span>✎</span></div>
+        </div>
+        <div class="card tcard">
+          <div class="r1"><span class="dot pause"></span><span class="name">日终快照</span><span class="sw"></span></div>
+          <div class="r2">每天 23:59 → thing/dev1/snap</div>
+          <div class="r3"><span class="next">已暂停</span><span class="st dim">尚未触发</span><span>✎</span></div>
+        </div>
+        <div class="card tcard">
+          <div class="r1"><span class="dot wait"></span><span class="name">单次校时</span><span class="sw on"></span></div>
+          <div class="r2">15:00 一次 → thing/dev1/time</div>
+          <div class="r3"><span class="next">下次 27m</span><span class="st warn">⚠ 跳过 1 次</span><span>✎</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 编辑弹窗 ================= -->
+  <h2><span class="tag">共用</span>任务编辑弹窗（居中 Dialog，三种面板形态都弹这一个）</h2>
+  <div class="dlg-wrap">
+    <div class="dlg">
+      <div class="dhead">新建定时发送<span class="x">✕</span></div>
+      <div class="dbody">
+        <div class="frow"><span class="fl">名称</span><span class="fin text">温度上报</span>
+          <span class="fl" style="width:52px">启用</span><span class="sw on"></span></div>
+        <div class="frow"><span class="fl">主题</span><span class="fin">thing/dev1/temp</span>
+          <span class="seg"><span>Q0</span><span>Q1</span><span>Q2</span></span><label class="dim" style="font-size:12px">Retain</label></div>
+        <div class="frow" style="align-items:flex-start"><span class="fl" style="margin-top:6px">调度</span>
+          <div style="flex:1;display:flex;flex-direction:column;gap:8px">
+            <span class="seg"><span class="on">定频</span><span>每日时刻</span><span>单次</span><span>Cron</span></span>
+            <div class="frow" style="gap:6px"><span class="fin" style="flex:0;width:56px;text-align:center">30</span>
+              <span class="seg"><span class="on">秒</span><span>分</span><span>时</span></span>
+              <span class="dim" style="font-size:11px">次数上限：不限 ▾</span></div>
+          </div>
+        </div>
+        <div class="frow" style="align-items:flex-start"><span class="fl" style="margin-top:6px">内容</span>
+          <div style="flex:1">
+            <div class="payload-box">{<br>&nbsp;&nbsp;<span class="jk">"seq"</span>: <span class="jv">${seq}</span>,<br>&nbsp;&nbsp;<span class="jk">"temp"</span>: <span class="jv">${number:20-30}</span>,<br>&nbsp;&nbsp;<span class="jk">"ts"</span>: <span class="jv">${timestamp:ms}</span><br>}</div>
+            <div class="hint">支持动态值：${seq} 每次发送 +1，${number:min-max} 随机，${env.NAME} 环境变量，${datetime} 时间……（与发布栏同一套插入菜单）</div>
+          </div>
+        </div>
+      </div>
+      <div class="dfoot"><span class="btn">取消</span><span class="btn">删除</span><span class="btn pri">保存</span></div>
+    </div>
+  </div>
+</body>
+</html>
