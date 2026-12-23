@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use crate::db::{
-    self, ConnectionInput, ConnectionProfile, Db, EnvVar, MessageRecord, PublishRecord, RuleInfo,
-    RuleInput, Subscription,
+    self, ConnectionInput, ConnectionProfile, Db, EnvVar, MessageRecord, PublishGroup, PublishRecord,
+    RuleInfo, RuleInput, Subscription,
 };
 use crate::mqtt_manager::{ConnCmd, ConnRequest, MqttManager};
 use crate::schedule;
@@ -208,6 +208,59 @@ pub fn publish_history_rename(db: State<Db>, id: i64, alias: String) -> Result<(
 #[tauri::command]
 pub fn publish_history_clear(db: State<Db>, connection_id: String) -> Result<(), String> {
     db::clear_publish_history(&lock_db(&db), &connection_id).map_err(|e| e.to_string())
+}
+
+/// 校验分组名：非空且不超过 50 字符
+fn validate_group_name(name: &str) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("group name is required".into());
+    }
+    if name.chars().count() > 50 {
+        return Err("group name is too long (max 50 characters)".into());
+    }
+    Ok(name.to_string())
+}
+
+#[tauri::command]
+pub fn publish_group_list(db: State<Db>, connection_id: String) -> Result<Vec<PublishGroup>, String> {
+    db::list_publish_groups(&lock_db(&db), &connection_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn publish_group_create(db: State<Db>, connection_id: String, name: String) -> Result<PublishGroup, String> {
+    if connection_id.trim().is_empty() {
+        return Err("connection_id is required".into());
+    }
+    let name = validate_group_name(&name)?;
+    db::create_publish_group(&lock_db(&db), &connection_id, &name).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn publish_group_rename(db: State<Db>, id: i64, name: String) -> Result<(), String> {
+    let name = validate_group_name(&name)?;
+    db::rename_publish_group(&lock_db(&db), id, &name).map_err(|e| e.to_string())
+}
+
+/// 删除分组：组内记录回到未分组收藏（pinned 保留）
+#[tauri::command]
+pub fn publish_group_delete(db: State<Db>, id: i64) -> Result<(), String> {
+    db::delete_publish_group(&lock_db(&db), id).map_err(|e| e.to_string())
+}
+
+/// 拖拽归组：拖入分组 = 收藏 + 归组；拖回「收藏」= 仅收藏（groupId 传 null）
+#[tauri::command]
+pub fn publish_history_move_to_group(db: State<Db>, id: i64, group_id: Option<i64>) -> Result<(), String> {
+    let conn = lock_db(&db);
+    if let Some(gid) = group_id {
+        let found: Option<i64> = conn
+            .query_row("SELECT 1 FROM publish_groups WHERE id = ?1", [gid], |r| r.get(0))
+            .ok();
+        if found.is_none() {
+            return Err("publish group not found".into());
+        }
+    }
+    db::set_publish_history_group(&conn, id, group_id).map_err(|e| e.to_string())
 }
 
 // ---------------------------------------------------------------- messages

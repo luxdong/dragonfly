@@ -9,6 +9,7 @@ import type {
   ConnectionProfile,
   ExportFormat,
   MessageRecord,
+  PublishGroup,
   PublishRecord,
   RuleInfo,
   RuleSaveInput,
@@ -88,6 +89,8 @@ export const useConnStore = defineStore('connections', {
     loadingSearch: false,
     /** 每连接的发布历史（常驻面板数据源） */
     publishHistory: {} as Record<string, PublishRecord[]>,
+    /** 每连接的收藏分组（发布历史面板分组段数据源） */
+    publishGroups: {} as Record<string, PublishGroup[]>,
     /** 每连接的定时发送规则（抽屉与编辑弹窗数据源） */
     rules: {} as Record<string, RuleInfo[]>,
     /** 未读消息数：仅累计非当前选中连接收到的新消息，选中即清零 */
@@ -212,6 +215,7 @@ export const useConnStore = defineStore('connections', {
         }
       }
       if (this.publishHistory[id] === undefined) await this.loadPublishHistory(id)
+      if (this.publishGroups[id] === undefined) await this.loadPublishGroups(id)
       // 定时任务列表：轻量查询，切换连接时总是刷新（抽屉打开即用最新数据）
       await this.loadRules(id)
       // chip 筛选仍生效时直接进入查询态
@@ -296,6 +300,7 @@ export const useConnStore = defineStore('connections', {
       delete this.topicFilters[id]
       delete this.searches[id]
       delete this.publishHistory[id]
+      delete this.publishGroups[id]
       delete this.unread[id]
       if (this.activeId === id) this.activeId = null
     },
@@ -628,6 +633,46 @@ export const useConnStore = defineStore('connections', {
       await api.publishHistoryClear(id)
       const arr = this.publishHistory[id]
       if (arr) this.publishHistory[id] = arr.filter((r) => r.pinned)
+    },
+    async loadPublishGroups(id: string) {
+      try {
+        this.publishGroups[id] = await api.publishGroupList(id)
+      } catch (e) {
+        useAppStore().toast(String(e), 'error')
+      }
+    },
+    /** 新建收藏分组，成功返回新分组（失败返回 null） */
+    async createPublishGroup(id: string, name: string): Promise<PublishGroup | null> {
+      try {
+        const g = await api.publishGroupCreate(id, name.trim())
+        const arr = this.publishGroups[id] ?? (this.publishGroups[id] = [])
+        arr.push(g)
+        return g
+      } catch (e) {
+        useAppStore().toast(String(e), 'error')
+        return null
+      }
+    },
+    /** 分组改名（原地改对象，无需重拉列表） */
+    async renamePublishGroup(group: PublishGroup, name: string) {
+      const v = name.trim()
+      await api.publishGroupRename(group.id, v)
+      group.name = v
+    },
+    /** 删除分组：组内记录回到未分组收藏（pinned 保留），本地同步归零 group_id */
+    async deletePublishGroup(id: string, group: PublishGroup) {
+      await api.publishGroupDelete(group.id)
+      const arr = this.publishGroups[id]
+      if (arr) this.publishGroups[id] = arr.filter((g) => g.id !== group.id)
+      for (const r of this.publishHistory[id] ?? []) {
+        if (r.groupId === group.id) r.groupId = 0
+      }
+    },
+    /** 拖拽归组：拖入分组 = 收藏 + 归组，拖回「收藏」= 仅收藏（groupId 传 null；原地改对象） */
+    async movePublishHistoryToGroup(record: PublishRecord, groupId: number | null) {
+      await api.publishHistoryMoveToGroup(record.id, groupId)
+      record.pinned = true
+      record.groupId = groupId ?? 0
     },
     async clearMessages(id: string) {
       await api.messageClear(id)

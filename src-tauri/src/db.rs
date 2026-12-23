@@ -12,7 +12,7 @@ pub fn now_ms() -> i64 {
 
 // ---------------------------------------------------------------- schema
 
-/// 最新建表语句（新库直接建到最新版并标记 user_version = 10）
+/// 最新建表语句（新库直接建到最新版并标记 user_version = 11）
 const SCHEMA_LATEST: &str = r#"
 CREATE TABLE IF NOT EXISTS connections (
   id TEXT PRIMARY KEY,
@@ -107,9 +107,17 @@ CREATE TABLE IF NOT EXISTS publish_history (
   payload TEXT NOT NULL DEFAULT '',
   ts INTEGER NOT NULL,
   pinned INTEGER NOT NULL DEFAULT 0,
-  alias TEXT NOT NULL DEFAULT ''
+  alias TEXT NOT NULL DEFAULT '',
+  group_id INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_publish_history_conn ON publish_history(connection_id, ts DESC);
+CREATE TABLE IF NOT EXISTS publish_groups (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  connection_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  created_ts INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_publish_groups_conn ON publish_groups(connection_id, id);
 CREATE TABLE IF NOT EXISTS env_vars (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   key TEXT NOT NULL UNIQUE,
@@ -215,6 +223,19 @@ CREATE TABLE IF NOT EXISTS rule_runs (
 CREATE INDEX IF NOT EXISTS idx_rule_runs_rule ON rule_runs(rule_id, id DESC);
 "#;
 
+/// v10 → v11：发布记录收藏分组（每连接独立）。记录拖入分组 = 收藏 + 归组；
+/// 删组时组内记录回到未分组收藏
+const MIGRATE_V11: &str = r#"
+ALTER TABLE publish_history ADD COLUMN group_id INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS publish_groups (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  connection_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  created_ts INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_publish_groups_conn ON publish_groups(connection_id, id);
+"#;
+
 pub fn open(path: &std::path::Path) -> Result<Connection, rusqlite::Error> {
     let conn = Connection::open(path)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
@@ -229,7 +250,7 @@ fn migrate(conn: &Connection) -> Result<(), rusqlite::Error> {
     match version {
         0 => {
             conn.execute_batch(SCHEMA_LATEST)?;
-            conn.pragma_update(None, "user_version", 10)?;
+            conn.pragma_update(None, "user_version", 11)?;
         }
         1 => {
             conn.execute_batch(MIGRATE_V2)?;
@@ -241,7 +262,8 @@ fn migrate(conn: &Connection) -> Result<(), rusqlite::Error> {
             conn.execute_batch(MIGRATE_V8)?;
             conn.execute_batch(MIGRATE_V9)?;
             conn.execute_batch(MIGRATE_V10)?;
-            conn.pragma_update(None, "user_version", 10)?;
+            conn.execute_batch(MIGRATE_V11)?;
+            conn.pragma_update(None, "user_version", 11)?;
         }
         2 => {
             conn.execute_batch(MIGRATE_V3)?;
@@ -252,7 +274,8 @@ fn migrate(conn: &Connection) -> Result<(), rusqlite::Error> {
             conn.execute_batch(MIGRATE_V8)?;
             conn.execute_batch(MIGRATE_V9)?;
             conn.execute_batch(MIGRATE_V10)?;
-            conn.pragma_update(None, "user_version", 10)?;
+            conn.execute_batch(MIGRATE_V11)?;
+            conn.pragma_update(None, "user_version", 11)?;
         }
         3 => {
             conn.execute_batch(MIGRATE_V4)?;
@@ -262,7 +285,8 @@ fn migrate(conn: &Connection) -> Result<(), rusqlite::Error> {
             conn.execute_batch(MIGRATE_V8)?;
             conn.execute_batch(MIGRATE_V9)?;
             conn.execute_batch(MIGRATE_V10)?;
-            conn.pragma_update(None, "user_version", 10)?;
+            conn.execute_batch(MIGRATE_V11)?;
+            conn.pragma_update(None, "user_version", 11)?;
         }
         4 => {
             conn.execute_batch(MIGRATE_V5)?;
@@ -271,7 +295,8 @@ fn migrate(conn: &Connection) -> Result<(), rusqlite::Error> {
             conn.execute_batch(MIGRATE_V8)?;
             conn.execute_batch(MIGRATE_V9)?;
             conn.execute_batch(MIGRATE_V10)?;
-            conn.pragma_update(None, "user_version", 10)?;
+            conn.execute_batch(MIGRATE_V11)?;
+            conn.pragma_update(None, "user_version", 11)?;
         }
         5 => {
             conn.execute_batch(MIGRATE_V6)?;
@@ -279,29 +304,38 @@ fn migrate(conn: &Connection) -> Result<(), rusqlite::Error> {
             conn.execute_batch(MIGRATE_V8)?;
             conn.execute_batch(MIGRATE_V9)?;
             conn.execute_batch(MIGRATE_V10)?;
-            conn.pragma_update(None, "user_version", 10)?;
+            conn.execute_batch(MIGRATE_V11)?;
+            conn.pragma_update(None, "user_version", 11)?;
         }
         6 => {
             conn.execute_batch(MIGRATE_V7)?;
             conn.execute_batch(MIGRATE_V8)?;
             conn.execute_batch(MIGRATE_V9)?;
             conn.execute_batch(MIGRATE_V10)?;
-            conn.pragma_update(None, "user_version", 10)?;
+            conn.execute_batch(MIGRATE_V11)?;
+            conn.pragma_update(None, "user_version", 11)?;
         }
         7 => {
             conn.execute_batch(MIGRATE_V8)?;
             conn.execute_batch(MIGRATE_V9)?;
             conn.execute_batch(MIGRATE_V10)?;
-            conn.pragma_update(None, "user_version", 10)?;
+            conn.execute_batch(MIGRATE_V11)?;
+            conn.pragma_update(None, "user_version", 11)?;
         }
         8 => {
             conn.execute_batch(MIGRATE_V9)?;
             conn.execute_batch(MIGRATE_V10)?;
-            conn.pragma_update(None, "user_version", 10)?;
+            conn.execute_batch(MIGRATE_V11)?;
+            conn.pragma_update(None, "user_version", 11)?;
         }
         9 => {
             conn.execute_batch(MIGRATE_V10)?;
-            conn.pragma_update(None, "user_version", 10)?;
+            conn.execute_batch(MIGRATE_V11)?;
+            conn.pragma_update(None, "user_version", 11)?;
+        }
+        10 => {
+            conn.execute_batch(MIGRATE_V11)?;
+            conn.pragma_update(None, "user_version", 11)?;
         }
         _ => {}
     }
@@ -439,6 +473,16 @@ pub struct PublishRecord {
     pub pinned: bool,
     /// 别名备注（仅发布历史列表展示用；空串 = 未设置）
     pub alias: String,
+    /// 收藏分组 id（0 = 未分组；取消收藏后保留分组记忆，重新收藏自动回原组）
+    pub group_id: i64,
+}
+
+/// 发布记录收藏分组（每连接独立，删除时组内记录回到未分组收藏）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublishGroup {
+    pub id: i64,
+    pub name: String,
 }
 
 /// 应用内环境变量（发布消息时可作动态值 ${env.key} 插入）
@@ -610,6 +654,7 @@ pub fn delete_connection(conn: &Connection, id: &str) -> Result<(), rusqlite::Er
     conn.execute("DELETE FROM subscriptions WHERE connection_id = ?1", params![id])?;
     conn.execute("DELETE FROM messages WHERE connection_id = ?1", params![id])?;
     conn.execute("DELETE FROM publish_history WHERE connection_id = ?1", params![id])?;
+    conn.execute("DELETE FROM publish_groups WHERE connection_id = ?1", params![id])?;
     // 定时规则连同运行记录一并清理（运行记录无 connection_id，按规则 id 删）
     conn.execute(
         "DELETE FROM rule_runs WHERE rule_id IN (SELECT id FROM rules WHERE connection_id = ?1)",
@@ -1034,7 +1079,7 @@ pub fn list_publish_history(
     limit: i64,
 ) -> Result<Vec<PublishRecord>, rusqlite::Error> {
     let mut stmt = conn.prepare(
-        "SELECT id, topic, qos, retain, payload, ts, pinned, alias FROM publish_history \
+        "SELECT id, topic, qos, retain, payload, ts, pinned, alias, group_id FROM publish_history \
          WHERE connection_id = ?1 ORDER BY ts DESC, id DESC LIMIT ?2",
     )?;
     let rows = stmt.query_map(params![connection_id, limit], |row| {
@@ -1047,6 +1092,7 @@ pub fn list_publish_history(
             ts: row.get(5)?,
             pinned: row.get::<_, i64>(6)? != 0,
             alias: row.get(7)?,
+            group_id: row.get(8)?,
         })
     })?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -1057,6 +1103,47 @@ pub fn clear_publish_history(conn: &Connection, connection_id: &str) -> Result<(
     conn.execute(
         "DELETE FROM publish_history WHERE connection_id = ?1 AND pinned = 0",
         params![connection_id],
+    )?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------- publish groups
+
+pub fn list_publish_groups(conn: &Connection, connection_id: &str) -> Result<Vec<PublishGroup>, rusqlite::Error> {
+    let mut stmt =
+        conn.prepare("SELECT id, name FROM publish_groups WHERE connection_id = ?1 ORDER BY id ASC")?;
+    let rows = stmt.query_map(params![connection_id], |row| {
+        Ok(PublishGroup { id: row.get(0)?, name: row.get(1)? })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+pub fn create_publish_group(conn: &Connection, connection_id: &str, name: &str) -> Result<PublishGroup, rusqlite::Error> {
+    conn.execute(
+        "INSERT INTO publish_groups (connection_id, name, created_ts) VALUES (?1, ?2, ?3)",
+        params![connection_id, name, now_ms()],
+    )?;
+    Ok(PublishGroup { id: conn.last_insert_rowid(), name: name.to_string() })
+}
+
+pub fn rename_publish_group(conn: &Connection, id: i64, name: &str) -> Result<(), rusqlite::Error> {
+    conn.execute("UPDATE publish_groups SET name = ?1 WHERE id = ?2", params![name, id])?;
+    Ok(())
+}
+
+/// 删除分组：组内记录先回到未分组收藏（保留 pinned），再删组本身
+pub fn delete_publish_group(conn: &Connection, id: i64) -> Result<(), rusqlite::Error> {
+    conn.execute("UPDATE publish_history SET group_id = 0 WHERE group_id = ?1", params![id])?;
+    conn.execute("DELETE FROM publish_groups WHERE id = ?1", params![id])?;
+    Ok(())
+}
+
+/// 归组即收藏：group_id = Some(组 id) 归入指定分组，None 拖回「收藏」（未分组）；
+/// 两种落点都置 pinned = 1（取消收藏走 set_publish_history_pinned，分组记忆保留）
+pub fn set_publish_history_group(conn: &Connection, id: i64, group_id: Option<i64>) -> Result<(), rusqlite::Error> {
+    conn.execute(
+        "UPDATE publish_history SET pinned = 1, group_id = ?2 WHERE id = ?1",
+        params![id, group_id.unwrap_or(0)],
     )?;
     Ok(())
 }
@@ -1439,7 +1526,7 @@ mod tests {
         .unwrap();
         migrate(&conn).unwrap();
         let ver: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(ver, 10);
+        assert_eq!(ver, 11);
         let subs = list_subscriptions(&conn, "c1").unwrap();
         assert_eq!(subs.len(), 1);
         assert_eq!(subs[0].topic, "a/#");
@@ -1499,7 +1586,7 @@ mod tests {
         .unwrap();
         migrate(&conn).unwrap();
         let ver: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(ver, 10);
+        assert_eq!(ver, 11);
         let recs = list_publish_history(&conn, "c1", 10).unwrap();
         assert_eq!(recs.len(), 1);
         assert_eq!(recs[0].topic, "a/b");
@@ -1526,6 +1613,61 @@ mod tests {
         assert_eq!(vars[0].value, "1");
     }
 
+    #[test]
+    fn migrate_v10_to_v11_adds_publish_groups() {
+        let conn = Connection::open_in_memory().unwrap();
+        register_topic_match(&conn).unwrap();
+        // v10 形态：publish_history 尚无 group_id 列、publish_groups 尚未建表
+        conn.execute_batch(
+            r#"
+            CREATE TABLE publish_history (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              connection_id TEXT NOT NULL,
+              topic TEXT NOT NULL,
+              qos INTEGER NOT NULL DEFAULT 0,
+              retain INTEGER NOT NULL DEFAULT 0,
+              payload TEXT NOT NULL DEFAULT '',
+              ts INTEGER NOT NULL,
+              pinned INTEGER NOT NULL DEFAULT 0,
+              alias TEXT NOT NULL DEFAULT ''
+            );
+            INSERT INTO publish_history (connection_id, topic, qos, retain, payload, ts, pinned, alias)
+              VALUES ('c1', 'a/b', 0, 0, 'x', 1, 1, '');
+            PRAGMA user_version = 10;
+            "#,
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        let ver: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(ver, 11);
+        // 存量收藏 group_id 回填 0 且可正常读出
+        let recs = list_publish_history(&conn, "c1", 10).unwrap();
+        assert_eq!(recs.len(), 1);
+        assert!(recs[0].pinned);
+        assert_eq!(recs[0].group_id, 0);
+        // 拖入分组 = 收藏 + 归组
+        let g = create_publish_group(&conn, "c1", "告警").unwrap();
+        set_publish_history_group(&conn, recs[0].id, Some(g.id)).unwrap();
+        let recs = list_publish_history(&conn, "c1", 10).unwrap();
+        assert!(recs[0].pinned);
+        assert_eq!(recs[0].group_id, g.id);
+        assert_eq!(list_publish_groups(&conn, "c1").unwrap().len(), 1);
+        // 拖回「收藏」= 取消分组、保留收藏
+        set_publish_history_group(&conn, recs[0].id, None).unwrap();
+        let recs = list_publish_history(&conn, "c1", 10).unwrap();
+        assert!(recs[0].pinned);
+        assert_eq!(recs[0].group_id, 0);
+        // 分组改名；删组后记录回到未分组收藏（pinned 保留）
+        rename_publish_group(&conn, g.id, "告警-改").unwrap();
+        assert_eq!(list_publish_groups(&conn, "c1").unwrap()[0].name, "告警-改");
+        set_publish_history_group(&conn, recs[0].id, Some(g.id)).unwrap();
+        delete_publish_group(&conn, g.id).unwrap();
+        assert!(list_publish_groups(&conn, "c1").unwrap().is_empty());
+        let recs = list_publish_history(&conn, "c1", 10).unwrap();
+        assert!(recs[0].pinned);
+        assert_eq!(recs[0].group_id, 0);
+    }
+
     fn rule_input(name: &str) -> RuleInput {
         RuleInput {
             id: None,
@@ -1545,7 +1687,7 @@ mod tests {
     fn migrate_v9_to_v10_adds_rules_and_origin() {
         let conn = Connection::open_in_memory().unwrap();
         register_topic_match(&conn).unwrap();
-        // v9 形态：messages 尚无 origin 列，rules/rule_runs 未建表
+        // v9 形态：messages 尚无 origin 列，rules/rule_runs 未建表；publish_history 已有 alias 列（后续 v11 迁移要动它）
         conn.execute_batch(
             r#"
             CREATE TABLE messages (
@@ -1561,13 +1703,24 @@ mod tests {
             );
             INSERT INTO messages (connection_id, direction, topic, payload, ts)
               VALUES ('c1', 0, 'a/b', 'x', 1);
+            CREATE TABLE publish_history (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              connection_id TEXT NOT NULL,
+              topic TEXT NOT NULL,
+              qos INTEGER NOT NULL DEFAULT 0,
+              retain INTEGER NOT NULL DEFAULT 0,
+              payload TEXT NOT NULL DEFAULT '',
+              ts INTEGER NOT NULL,
+              pinned INTEGER NOT NULL DEFAULT 0,
+              alias TEXT NOT NULL DEFAULT ''
+            );
             PRAGMA user_version = 9;
             "#,
         )
         .unwrap();
         migrate(&conn).unwrap();
         let ver: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(ver, 10);
+        assert_eq!(ver, 11);
         // 存量消息 origin 回填 0 且可正常读出
         let msgs = list_messages(&conn, "c1", None, 10).unwrap();
         assert_eq!(msgs.len(), 1);

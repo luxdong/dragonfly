@@ -155,6 +155,14 @@ export interface PublishRecord {
   pinned: boolean
   /** 别名备注（发布历史列表展示用；空串 = 未设置） */
   alias: string
+  /** 收藏分组 id（0 = 未分组；取消收藏后保留分组记忆，重新收藏自动回原组） */
+  groupId: number
+}
+
+/** 发布记录收藏分组（每连接独立） */
+export interface PublishGroup {
+  id: number
+  name: string
 }
 
 /** 应用内环境变量（发布消息时可作动态值 ${env.key} 插入） */

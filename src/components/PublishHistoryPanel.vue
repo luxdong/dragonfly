@@ -3,7 +3,8 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from '../i18n'
 import { useAppStore } from '../stores/app'
 import { useConnStore } from '../stores/connections'
-import type { PublishRecord } from '../types'
+import type { PublishGroup, PublishRecord } from '../types'
+import PublishHistoryItem from './PublishHistoryItem.vue'
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -12,7 +13,7 @@ const connStore = useConnStore()
 const COLLAPSE_KEY = 'dragonfly.phCollapsed'
 const collapsed = ref(localStorage.getItem(COLLAPSE_KEY) === '1')
 const search = ref('')
-/** 收起的 topic 分组 */
+/** 收起的 topic 分组 / 收藏分组（topic 用原字符串，分组用 grp:<id>） */
 const folded = ref(new Set<string>())
 
 watch(
@@ -20,6 +21,9 @@ watch(
   () => {
     folded.value = new Set()
     search.value = ''
+    editingKey.value = ''
+    draggingId.value = 0
+    dropTargetId.value = null
   },
 )
 
@@ -29,6 +33,7 @@ function toggleCollapsed() {
 }
 
 const list = computed(() => (connStore.activeId ? connStore.publishHistory[connStore.activeId] ?? [] : []))
+const groups = computed(() => (connStore.activeId ? connStore.publishGroups[connStore.activeId] ?? [] : []))
 
 const filtered = computed(() => {
   const q = search.value.trim().toLowerCase()
@@ -42,9 +47,15 @@ const filtered = computed(() => {
   )
 })
 
-/** 收藏置顶段 + 按 topic 分组的历史段（组内时间倒序，组按最新消息时间排序） */
+/** 收藏段（未分组收藏）+ 收藏分组段 + 按 topic 分组的历史段（组内时间倒序，组按最新消息时间排序）。
+ * group_id 指向已删除的分组时按未分组收藏处理 */
 const sections = computed(() => {
-  const pinnedItems = filtered.value.filter((r) => r.pinned)
+  const groupIds = new Set(groups.value.map((g) => g.id))
+  const pinnedItems = filtered.value.filter((r) => r.pinned && !groupIds.has(r.groupId))
+  const groupSections = groups.value.map((g) => ({
+    group: g,
+    items: filtered.value.filter((r) => r.pinned && r.groupId === g.id),
+  }))
   const byTopic = new Map<string, PublishRecord[]>()
   for (const r of filtered.value) {
     if (r.pinned) continue
@@ -52,23 +63,24 @@ const sections = computed(() => {
     if (arr) arr.push(r)
     else byTopic.set(r.topic, [r])
   }
-  const groups = [...byTopic.entries()]
+  const topics = [...byTopic.entries()]
     .map(([topic, items]) => ({ topic, items }))
     .sort((a, b) => (b.items[0]?.ts ?? 0) - (a.items[0]?.ts ?? 0))
-  return { pinnedItems, groups, total: filtered.value.length }
+  return { pinnedItems, groupSections, topics, total: filtered.value.length }
 })
 
-const isEmpty = computed(() => list.value.length === 0)
+/** 有记录或已建分组就展示内容区（空分组是拖拽落点，不能随列表清空而消失） */
+const hasContent = computed(() => list.value.length > 0 || groups.value.length > 0)
 
-function toggleTopic(topic: string) {
+function toggleTopic(key: string) {
   const next = new Set(folded.value)
-  if (next.has(topic)) next.delete(topic)
-  else next.add(topic)
+  if (next.has(key)) next.delete(key)
+  else next.add(key)
   folded.value = next
 }
 
-function isFolded(topic: string): boolean {
-  return folded.value.has(topic)
+function isFolded(key: string): boolean {
+  return folded.value.has(key)
 }
 
 function apply(r: PublishRecord) {
@@ -96,42 +108,113 @@ async function clearAll() {
   }
 }
 
-// ---- 别名行内编辑（与 SubscriptionsPanel 同构）：Enter/blur 保存，Esc 取消 ----
-const editingId = ref(0)
+// ---- 行内编辑（与 SubscriptionsPanel 同构）：记录别名编辑在 PublishHistoryItem 内，分组名编辑在本组件 ----
+/** 正在编辑的对象：r:<记录 id> = 别名，grp:<分组 id> = 分组名；空串 = 无 */
+const editingKey = ref('')
 const editValue = ref('')
 // v-for 作用域内不能用普通模板 ref（Vue 会收集成数组），用函数 ref 拿当前输入框
-let editInput: HTMLInputElement | null = null
-function setEditInput(el: unknown) {
-  editInput = (el as HTMLInputElement | null) ?? null
+let groupEditInput: HTMLInputElement | null = null
+function setGroupEditInput(el: unknown) {
+  groupEditInput = (el as HTMLInputElement | null) ?? null
 }
 
-async function startEdit(r: PublishRecord) {
-  editingId.value = r.id
-  editValue.value = r.alias
-  await nextTick()
-  editInput?.focus()
-  editInput?.select()
+function startEdit(r: PublishRecord) {
+  editingKey.value = 'r:' + r.id
 }
 
-async function saveEdit() {
-  if (!editingId.value) return
-  const rec = list.value.find((x) => x.id === editingId.value)
-  editingId.value = 0
-  if (!rec) return
-  if (editValue.value.trim() === rec.alias) return
+async function saveEdit(r: PublishRecord, value: string) {
+  if (editingKey.value !== 'r:' + r.id) return
+  editingKey.value = ''
+  const v = value.trim()
+  if (v === r.alias) return
   try {
-    await connStore.renamePublishHistory(rec, editValue.value)
+    await connStore.renamePublishHistory(r, v)
+  } catch (e) {
+    appStore.toast(String(e), 'error')
+  }
+}
+
+async function startGroupEdit(g: PublishGroup) {
+  editingKey.value = 'grp:' + g.id
+  editValue.value = g.name
+  await nextTick()
+  groupEditInput?.focus()
+  groupEditInput?.select()
+}
+
+async function saveGroupEdit(g: PublishGroup) {
+  if (editingKey.value !== 'grp:' + g.id) return
+  editingKey.value = ''
+  const v = editValue.value.trim()
+  if (!v || v === g.name) return
+  try {
+    await connStore.renamePublishGroup(g, v)
   } catch (e) {
     appStore.toast(String(e), 'error')
   }
 }
 
 function cancelEdit() {
-  editingId.value = 0
+  editingKey.value = ''
 }
 
-function fmtTime(ts: number) {
-  return new Date(ts).toLocaleTimeString('zh-CN', { hour12: false })
+/** 新建分组并以默认名进入改名编辑，顺势完成命名 */
+async function createGroup() {
+  const id = connStore.activeId
+  if (!id) return
+  const g = await connStore.createPublishGroup(id, t('ph.newGroup'))
+  if (g) await startGroupEdit(g)
+}
+
+async function deleteGroup(g: PublishGroup) {
+  const id = connStore.activeId
+  if (!id) return
+  if (!confirm(t('ph.groupDeleteConfirm', { name: g.name }))) return
+  try {
+    await connStore.deletePublishGroup(id, g)
+  } catch (e) {
+    appStore.toast(String(e), 'error')
+  }
+}
+
+// ---- 拖拽归组（HTML5 DnD）：任意记录拖到分组头 = 收藏 + 归组，拖到「收藏」标题 = 仅收藏 ----
+const draggingId = ref(0)
+/** 悬停中的落点：0 = 收藏段，>0 = 分组 id，null = 无 */
+const dropTargetId = ref<number | null>(null)
+
+function onDragStart(r: PublishRecord, e: DragEvent) {
+  draggingId.value = r.id
+  e.dataTransfer?.setData('text/plain', String(r.id))
+  if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move'
+}
+
+function onDragEnd() {
+  draggingId.value = 0
+  dropTargetId.value = null
+}
+
+function onDragOver(groupId: number) {
+  if (!draggingId.value) return
+  dropTargetId.value = groupId
+}
+
+function onDragLeave(groupId: number) {
+  if (dropTargetId.value === groupId) dropTargetId.value = null
+}
+
+async function onDrop(e: DragEvent, groupId: number) {
+  dropTargetId.value = null
+  const id = Number(e.dataTransfer?.getData('text/plain')) || draggingId.value
+  draggingId.value = 0
+  const rec = list.value.find((x) => x.id === id)
+  const cid = connStore.activeId
+  if (!rec || !cid) return
+  if (rec.pinned && rec.groupId === groupId) return // 已在该落点
+  try {
+    await connStore.movePublishHistoryToGroup(rec, groupId > 0 ? groupId : null)
+  } catch (err) {
+    appStore.toast(String(err), 'error')
+  }
 }
 </script>
 
@@ -141,86 +224,113 @@ function fmtTime(ts: number) {
       <span class="arrow">{{ collapsed ? '▸' : '▾' }}</span>
       <span class="ph-title">{{ t('ph.title') }}</span>
       <span class="badge">{{ list.length }}</span>
-      <template v-if="!collapsed">
+      <span v-if="!collapsed" class="head-actions">
+        <button class="btn btn-ghost btn-sm" :title="t('ph.newGroup')" @click.stop="createGroup">＋</button>
         <button class="btn btn-ghost btn-sm del" :title="t('pub.clearHistory')" @click.stop="clearAll">🗑</button>
-      </template>
+      </span>
     </div>
 
     <div v-if="!collapsed" class="ph-body" @click.stop>
       <input v-model="search" class="field-input ph-search" :placeholder="t('ph.search')" />
 
       <div class="ph-scroll">
-        <template v-if="!isEmpty">
-          <!-- 收藏置顶 -->
-          <div v-if="sections.pinnedItems.length" class="ph-section">
-            <div class="ph-section-title">⭐ {{ t('ph.pinned') }}</div>
+        <template v-if="hasContent">
+          <!-- 收藏（未分组收藏 + 拖拽落点：拖到标题 = 仅收藏不分组） -->
+          <div class="ph-section">
             <div
+              class="ph-section-title drop-head"
+              :class="{ 'drop-target': dropTargetId === 0 }"
+              @dragover.prevent="onDragOver(0)"
+              @dragleave="onDragLeave(0)"
+              @drop.prevent="onDrop($event, 0)"
+            >⭐ {{ t('ph.pinned') }}</div>
+            <PublishHistoryItem
               v-for="r in sections.pinnedItems"
               :key="'p' + r.id"
-              class="ph-item pinned"
-              @click="apply(r)"
+              :rec="r"
+              :editing="editingKey === 'r:' + r.id"
+              variant="fav"
+              @apply="apply(r)"
+              @edit="startEdit(r)"
+              @save="(v) => saveEdit(r, v)"
+              @cancel="cancelEdit"
+              @toggle-pinned="togglePinned(r)"
+              @dragstart="onDragStart(r, $event)"
+              @dragend="onDragEnd"
+            />
+          </div>
+
+          <!-- 收藏分组（可折叠 / 改名 / 删除；组头是拖拽落点） -->
+          <div v-for="gs in sections.groupSections" :key="gs.group.id" class="ph-section">
+            <div
+              class="ph-group-head"
+              :class="{ 'drop-target': dropTargetId === gs.group.id }"
+              @click="toggleTopic('grp:' + gs.group.id)"
+              @dragover.prevent="onDragOver(gs.group.id)"
+              @dragleave="onDragLeave(gs.group.id)"
+              @drop.prevent="onDrop($event, gs.group.id)"
             >
-              <div v-if="editingId === r.id" class="pi-line">
-                <input
-                  :ref="setEditInput"
-                  v-model="editValue"
-                  class="field-input ph-edit"
-                  :placeholder="t('ph.aliasPlaceholder')"
-                  maxlength="100"
-                  @click.stop
-                  @keydown.enter.prevent="saveEdit"
-                  @keydown.esc.prevent="cancelEdit"
-                  @blur="saveEdit"
-                />
-                <span class="badge">Q{{ r.qos }}</span>
-                <span v-if="r.retain" class="badge retain">R</span>
-              </div>
-              <div v-else class="pi-line">
-                <!-- 有别名：只显示别名（topic/payload 不再展示，点击仍回填完整内容） -->
-                <span v-if="r.alias" class="pi-alias" :title="r.alias">{{ r.alias }}</span>
-                <span v-else class="pi-topic" :title="r.topic">{{ r.topic }}</span>
-                <span class="badge">Q{{ r.qos }}</span>
-                <span v-if="r.retain" class="badge retain">R</span>
-              </div>
-              <div v-if="!r.alias" class="pi-payload">{{ r.payload }}</div>
-              <div class="pi-meta">
-                <span class="pi-time">{{ fmtTime(r.ts) }}</span>
-                <button class="star edit" :title="t('ph.rename')" @click.stop="startEdit(r)">✎</button>
-                <button class="star on" title="★" @click.stop="togglePinned(r)">★</button>
-              </div>
+              <span class="arrow-sm">{{ isFolded('grp:' + gs.group.id) ? '▸' : '▾' }}</span>
+              <input
+                v-if="editingKey === 'grp:' + gs.group.id"
+                :ref="setGroupEditInput"
+                v-model="editValue"
+                class="field-input ph-edit"
+                :placeholder="t('ph.groupNamePlaceholder')"
+                maxlength="50"
+                @click.stop
+                @keydown.enter.prevent="saveGroupEdit(gs.group)"
+                @keydown.esc.prevent="cancelEdit"
+                @blur="saveGroupEdit(gs.group)"
+              />
+              <template v-else>
+                <span class="g-name" :title="gs.group.name">{{ gs.group.name }}</span>
+                <span class="badge">{{ gs.items.length }}</span>
+                <button class="star edit" :title="t('ph.groupRename')" @click.stop="startGroupEdit(gs.group)">✎</button>
+                <button class="star edit" :title="t('ph.groupDelete')" @click.stop="deleteGroup(gs.group)">✕</button>
+              </template>
+            </div>
+            <div v-if="!isFolded('grp:' + gs.group.id)">
+              <div v-if="!gs.items.length" class="ph-drop-hint">{{ t('ph.emptyGroupHint') }}</div>
+              <PublishHistoryItem
+                v-for="r in gs.items"
+                :key="'g' + r.id"
+                :rec="r"
+                :editing="editingKey === 'r:' + r.id"
+                variant="fav"
+                @apply="apply(r)"
+                @edit="startEdit(r)"
+                @save="(v) => saveEdit(r, v)"
+                @cancel="cancelEdit"
+                @toggle-pinned="togglePinned(r)"
+                @dragstart="onDragStart(r, $event)"
+                @dragend="onDragEnd"
+              />
             </div>
           </div>
 
           <!-- 按 topic 分组 -->
-          <div v-for="g in sections.groups" :key="g.topic" class="ph-section">
+          <div v-for="g in sections.topics" :key="g.topic" class="ph-section">
             <div class="ph-group-head" @click="toggleTopic(g.topic)">
               <span class="arrow-sm">{{ isFolded(g.topic) ? '▸' : '▾' }}</span>
               <span class="g-topic" :title="g.topic">{{ g.topic }}</span>
               <span class="badge">{{ g.items.length }}</span>
             </div>
             <div v-if="!isFolded(g.topic)">
-              <div v-for="r in g.items" :key="r.id" class="ph-item" @click="apply(r)">
-                <input
-                  v-if="editingId === r.id"
-                  :ref="setEditInput"
-                  v-model="editValue"
-                  class="field-input ph-edit"
-                  :placeholder="t('ph.aliasPlaceholder')"
-                  maxlength="100"
-                  @click.stop
-                  @keydown.enter.prevent="saveEdit"
-                  @keydown.esc.prevent="cancelEdit"
-                  @blur="saveEdit"
-                />
-                <!-- 有别名：只显示别名；无别名：payload 预览（topic 在组头） -->
-                <div v-else-if="r.alias" class="pi-alias-row" :title="r.alias">{{ r.alias }}</div>
-                <div v-else class="pi-payload">{{ r.payload }}</div>
-                <div class="pi-meta">
-                  <span class="pi-time">{{ fmtTime(r.ts) }}</span>
-                  <button class="star edit" :title="t('ph.rename')" @click.stop="startEdit(r)">✎</button>
-                  <button class="star" :class="{ on: r.pinned }" title="★" @click.stop="togglePinned(r)">★</button>
-                </div>
-              </div>
+              <PublishHistoryItem
+                v-for="r in g.items"
+                :key="r.id"
+                :rec="r"
+                :editing="editingKey === 'r:' + r.id"
+                variant="topic"
+                @apply="apply(r)"
+                @edit="startEdit(r)"
+                @save="(v) => saveEdit(r, v)"
+                @cancel="cancelEdit"
+                @toggle-pinned="togglePinned(r)"
+                @dragstart="onDragStart(r, $event)"
+                @dragend="onDragEnd"
+              />
             </div>
           </div>
 
@@ -257,8 +367,12 @@ function fmtTime(ts: number) {
   font-weight: 600;
   font-size: 12px;
 }
-.del {
+.head-actions {
   margin-left: auto;
+  display: flex;
+  gap: 2px;
+}
+.del {
   color: var(--danger);
   width: 28px;
   height: 28px;
@@ -319,50 +433,14 @@ function fmtTime(ts: number) {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.ph-item {
-  padding: 5px 8px;
-  margin: 2px 0 2px 14px;
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  border: 1px solid var(--border);
-  background: var(--panel);
-  transition: background 0.12s;
-}
-.ph-item:hover {
-  background: var(--panel-2);
-}
-.ph-item.pinned {
-  border-color: color-mix(in srgb, var(--warning) 45%, var(--border));
-}
-.pi-line {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.pi-topic {
+.g-name {
   flex: 1;
   min-width: 0;
-  font-family: var(--mono);
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-dim);
+  font-size: 13px;
+  font-weight: 700;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-/* 别名是唯一主文案（有别名时 topic/payload 均不展示）；品牌蓝与 UI 主色统一（方案 2，见 design/alias-preview.html） */
-.pi-alias,
-.pi-alias-row {
-  font-family: var(--mono);
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.pi-alias-row {
-  margin-bottom: 2px;
 }
 .ph-edit {
   flex: 1;
@@ -370,32 +448,16 @@ function fmtTime(ts: number) {
   font-size: 11px;
   padding: 2px 6px;
 }
-/* 悬停显示 ✎ 编辑别名按钮 */
-.star.edit {
+/* 分组改名输入框与展示态同字号（方案 A：组名 13px，见 design/ph-group-ui-preview.html） */
+.ph-group-head .ph-edit {
+  font-size: 13px;
+}
+/* 分组头的 ✎/✕ 与记录行一致：悬停显现 */
+.ph-group-head .star.edit {
   opacity: 0;
 }
-.ph-item:hover .star.edit {
+.ph-group-head:hover .star.edit {
   opacity: 1;
-}
-.pi-payload {
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  margin-top: 2px;
-}
-.pi-meta {
-  display: flex;
-  align-items: center;
-  margin-top: 2px;
-}
-.pi-time {
-  font-size: 10px;
-  color: var(--text-faint);
-  font-family: var(--mono);
-  flex: 1;
 }
 .star {
   border: none;
@@ -409,16 +471,23 @@ function fmtTime(ts: number) {
 .star:hover {
   color: var(--warning);
 }
-.star.on {
-  color: var(--warning);
+/* 拖拽悬停落点高亮 */
+.drop-target {
+  background: color-mix(in srgb, var(--primary) 16%, var(--panel-2));
+  outline: 1px dashed var(--primary);
+}
+.ph-drop-hint {
+  font-size: 11px;
+  color: var(--text-faint);
+  padding: 6px 8px 6px 16px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+  margin: 2px 0 2px 14px;
 }
 .ph-empty {
   text-align: center;
   color: var(--text-faint);
   font-size: 12px;
   padding: 20px 0;
-}
-.badge.retain {
-  color: var(--warning);
 }
 </style>

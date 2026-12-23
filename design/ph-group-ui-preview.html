@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8" />
+<title>发布记录收藏分组 · 分组名与时间行布局候选</title>
+<style>
+  /* 与 src/styles/global.css 同源的 token（手抄，便于脱离构建预览） */
+  :root {
+    --primary: #2b7be6;
+    --text: #1f2d3d;
+    --text-dim: #6b7684;
+    --text-faint: #9aa4ad;
+    --bg: #f4f6f8;
+    --panel: #ffffff;
+    --panel-2: #f0f2f4;
+    --border: #e0e5e9;
+    --warning: #e6a23c;
+    --mono: 'Cascadia Code', Consolas, 'JetBrains Mono', Menlo, monospace;
+  }
+  .theme-dark {
+    --text: #dde3ea;
+    --text-dim: #98a2ae;
+    --text-faint: #6d7885;
+    --bg: #15181d;
+    --panel: #1e2229;
+    --panel-2: #262b33;
+    --border: #31373f;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif; background: #d8dde2; padding: 24px; }
+  h1 { font-size: 18px; color: #1f2d3d; margin-bottom: 4px; }
+  .tip { font-size: 13px; color: #6b7684; margin-bottom: 20px; }
+  .cols { display: flex; gap: 24px; flex-wrap: wrap; align-items: flex-start; }
+  .theme-block { flex: 1; min-width: 420px; background: var(--bg); border-radius: 10px; padding: 18px; }
+  .theme-tag { font-size: 13px; font-weight: 600; color: var(--text); margin-bottom: 14px; }
+  .cand { margin-bottom: 22px; }
+  .cand-label { font-size: 12px; color: var(--text-dim); margin-bottom: 6px; }
+  .cand-label b { color: var(--text); }
+  .spec { color: var(--text-faint); font-family: var(--mono); }
+
+  /* ===== 复刻发布记录面板（PublishHistoryPanel / PublishHistoryItem 结构） ===== */
+  .panel { width: 320px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 10px 8px; }
+  .badge { font-size: 10px; padding: 1px 5px; border: 1px solid var(--border); border-radius: 4px; color: var(--text-faint); white-space: nowrap; }
+  .badge.retain { color: var(--warning); }
+  .ph-item { padding: 5px 8px; margin: 2px 0 2px 14px; border-radius: 5px; border: 1px solid var(--border);
+             background: var(--panel); transition: background .12s; cursor: default; }
+  .ph-item:hover { background: var(--panel-2); }
+  .ph-item:hover .star.edit { opacity: 1; }
+  .ph-item.pinned { border-color: color-mix(in srgb, var(--warning) 45%, var(--border)); }
+  .pi-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .alias { font-family: var(--mono); font-size: 12px; font-weight: 600; color: var(--primary);
+           overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 1; min-width: 0; }
+  .topic { font-family: var(--mono); font-size: 11px; font-weight: 600; color: var(--text-dim);
+           overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 1; min-width: 0; }
+  .pi-payload { font-family: var(--mono); font-size: 11px; color: var(--text); overflow: hidden;
+                text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
+  .pi-time { font-family: var(--mono); color: var(--text-faint); white-space: nowrap; flex-shrink: 0; }
+  .spacer { flex: 1; }
+  .star { color: var(--text-faint); font-size: 13px; padding: 0 2px; white-space: nowrap; }
+  .star.on { color: var(--warning); }
+  .star.edit { opacity: .35; } /* 悬停显现，此处压暗示意 */
+
+  /* 组头通用 */
+  .group-head { display: flex; align-items: center; gap: 6px; padding: 6px 4px; cursor: default; }
+  .arrow-sm { font-size: 10px; color: var(--text-faint); }
+  .g-count { margin-left: 0; }
+  .gh-actions { display: flex; gap: 2px; }
+
+  /* ===== 现状（基准）：组名 12px，时间独占一行 ===== */
+  .base .g-name { font-size: 12px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+  .base .pi-meta { display: flex; align-items: center; margin-top: 2px; }
+  .base .pi-meta .pi-time { font-size: 10px; flex: 1; }
+
+  /* ===== A · 紧凑单行：组名 13px/700，别名后紧跟时间 10.5px ===== */
+  .a .g-name { font-size: 13px; font-weight: 700; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+  .a .pi-time { font-size: 10.5px; }
+
+  /* ===== B · 中点分隔：同 A，别名 · 时间 11px ===== */
+  .b .g-name { font-size: 13px; font-weight: 700; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+  .b .pi-time { font-size: 11px; }
+  .b .dot { color: var(--text-faint); flex-shrink: 0; }
+
+  /* ===== C · 品牌组名：组名 14px/700 品牌蓝 ===== */
+  .c .g-name { font-size: 14px; font-weight: 700; color: var(--primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+  .c .pi-time { font-size: 10.5px; }
+
+  /* ===== D · 组名色条：组名整行底色条 14px/700 ===== */
+  .d .group-head { background: var(--panel-2); border-radius: 5px; padding: 6px 8px; margin-bottom: 2px; }
+  .d .g-name { font-size: 14px; font-weight: 700; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+  .d .pi-time { font-size: 10.5px; }
+</style>
+</head>
+<body>
+<h1>发布记录收藏分组 · 分组名与时间行布局候选</h1>
+<div class="tip">两项调整：① 分组名更大 ② 时间并入主文案行（跟在别名后面，不再换行）。✎★ 为悬停显现（此处压暗示意）。面板按左栏常见宽度 320px 模拟。</div>
+
+<div class="cols">
+  <!-- 浅色 -->
+  <div class="theme-block">
+    <div class="theme-tag">浅色主题</div>
+
+    <div class="cand base">
+      <div class="cand-label"><b>现状（基准）</b> <span class="spec">组名 12px/600 · 时间独占 meta 行</span></div>
+      <div class="panel">
+        <div class="group-head"><span class="arrow-sm">▾</span><span class="g-name">告警规则</span><span class="badge">3</span><span class="gh-actions"><span class="star edit">✎</span><span class="star edit">✕</span></span></div>
+        <div class="ph-item pinned">
+          <div class="pi-line"><span class="alias">温度上报</span><span class="badge">Q0</span></div>
+          <div class="pi-meta"><span class="pi-time">12:33:05</span><span class="star edit">✎</span><span class="star on">★</span></div>
+        </div>
+        <div class="ph-item">
+          <div class="pi-line"><span class="topic">sensor/dev1/temp</span><span class="badge">Q1</span><span class="badge retain">R</span></div>
+          <div class="pi-payload">{"temp":22.5}</div>
+          <div class="pi-meta"><span class="pi-time">12:31:58</span><span class="star edit">✎</span><span class="star">★</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="cand a">
+      <div class="cand-label"><b>A · 紧凑单行</b> <span class="spec">组名 13px/700 · 别名后紧跟时间 10.5px mono</span></div>
+      <div class="panel">
+        <div class="group-head"><span class="arrow-sm">▾</span><span class="g-name">告警规则</span><span class="badge">3</span><span class="gh-actions"><span class="star edit">✎</span><span class="star edit">✕</span></span></div>
+        <div class="ph-item pinned">
+          <div class="pi-line"><span class="alias">温度上报</span><span class="pi-time">12:33:05</span><span class="spacer"></span><span class="badge">Q0</span><span class="star edit">✎</span><span class="star on">★</span></div>
+        </div>
+        <div class="ph-item">
+          <div class="pi-line"><span class="alias">客厅空调控制</span><span class="pi-time">12:30:11</span><span class="spacer"></span><span class="badge">Q1</span><span class="star edit">✎</span><span class="star">★</span></div>
+        </div>
+        <div class="ph-item">
+          <div class="pi-line"><span class="topic">sensor/dev1/temp</span><span class="pi-time">12:31:58</span><span class="spacer"></span><span class="badge">Q1</span><span class="badge retain">R</span><span class="star edit">✎</span><span class="star">★</span></div>
+          <div class="pi-payload">{"temp":22.5,"humi":48}</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="cand b">
+      <div class="cand-label"><b>B · 中点分隔</b> <span class="spec">同 A，别名 · 时间 11px，层次更清晰</span></div>
+      <div class="panel">
+        <div class="group-head"><span class="arrow-sm">▾</span><span class="g-name">告警规则</span><span class="badge">3</span><span class="gh-actions"><span class="star edit">✎</span><span class="star edit">✕</span></span></div>
+        <div class="ph-item pinned">
+          <div class="pi-line"><span class="alias">温度上报</span><span class="dot">·</span><span class="pi-time">12:33:05</span><span class="spacer"></span><span class="badge">Q0</span><span class="star edit">✎</span><span class="star on">★</span></div>
+        </div>
+        <div class="ph-item">
+          <div class="pi-line"><span class="alias">客厅空调控制</span><span class="dot">·</span><span class="pi-time">12:30:11</span><span class="spacer"></span><span class="badge">Q1</span><span class="star edit">✎</span><span class="star">★</span></div>
+        </div>
+        <div class="ph-item">
+          <div class="pi-line"><span class="topic">sensor/dev1/temp</span><span class="dot">·</span><span class="pi-time">12:31:58</span><span class="spacer"></span><span class="badge">Q1</span><span class="badge retain">R</span><span class="star edit">✎</span><span class="star">★</span></div>
+          <div class="pi-payload">{"temp":22.5,"humi":48}</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="cand c">
+      <div class="cand-label"><b>C · 品牌组名</b> <span class="spec">组名 14px/700 品牌蓝（与别名同色系），记录行同 A</span></div>
+      <div class="panel">
+        <div class="group-head"><span class="arrow-sm">▾</span><span class="g-name">告警规则</span><span class="badge">3</span><span class="gh-actions"><span class="star edit">✎</span><span class="star edit">✕</span></span></div>
+        <div class="ph-item pinned">
+          <div class="pi-line"><span class="alias">温度上报</span><span class="pi-time">12:33:05</span><span class="spacer"></span><span class="badge">Q0</span><span class="star edit">✎</span><span class="star on">★</span></div>
+        </div>
+        <div class="ph-item">
+          <div class="pi-line"><span class="alias">客厅空调控制</span><span class="pi-time">12:30:11</span><span class="spacer"></span><span class="badge">Q1</span><span class="star edit">✎</span><span class="star">★</span></div>
+        </div>
+        <div class="ph-item">
+          <div class="pi-line"><span class="topic">sensor/dev1/temp</span><span class="pi-time">12:31:58</span><span class="spacer"></span><span class="badge">Q1</span><span class="badge retain">R</span><span class="star edit">✎</span><span class="star">★</span></div>
+          <div class="pi-payload">{"temp":22.5,"humi":48}</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="cand d">
+      <div class="cand-label"><b>D · 组名色条</b> <span class="spec">组名整行底色条 14px/700，分区感最强，记录行同 A</span></div>
+      <div class="panel">
+        <div class="group-head"><span class="arrow-sm">▾</span><span class="g-name">告警规则</span><span class="badge">3</span><span class="gh-actions"><span class="star edit">✎</span><span class="star edit">✕</span></span></div>
+        <div class="ph-item pinned">
+          <div class="pi-line"><span class="alias">温度上报</span><span class="pi-time">12:33:05</span><span class="spacer"></span><span class="badge">Q0</span><span class="star edit">✎</span><span class="star on">★</span></div>
+        </div>
+        <div class="ph-item">
+          <div class="pi-line"><span class="alias">客厅空调控制</span><span class="pi-time">12:30:11</span><span class="spacer"></span><span class="badge">Q1</span><span class="star edit">✎</span><span class="star">★</span></div>
+        </div>
+        <div class="ph-item">
+          <div class="pi-line"><span class="topic">sensor/dev1/temp</span><span class="pi-time">12:31:58</span><span class="spacer"></span><span class="badge">Q1</span><span class="badge retain">R</span><span class="star edit">✎</span><span class="star">★</span></div>
+          <div class="pi-payload">{"temp":22.5,"humi":48}</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 深色 -->
+  <div class="theme-block theme-dark">
+    <div class="theme-tag">深色主题</div>
+
+    <div class="cand base">
+      <div class="cand-label"><b>现状（基准）</b></div>
+      <div class="panel">
+        <div class="group-head"><span class="arrow-sm">▾</span><span class="g-name">告警规则</span><span class="badge">3</span><span class="gh-actions"><span class="star edit">✎</span><span class="star edit">✕</span></span></div>
+        <div class="ph-item pinned">
+          <div class="pi-line"><span class="alias">温度上报</span><span class="badge">Q0</span></div>
+          <div class="pi-meta"><span class="pi-time">12:33:05</span><span class="star edit">✎</span><span class="star on">★</span></div>
+        </div>
+        <div class="ph-item">
+          <div class="pi-line"><span class="topic">sensor/dev1/temp</span><span class="badge">Q1</span><span class="badge retain">R</span></div>
+          <div class="pi-payload">{"temp":22.5}</div>
+          <div class="pi-meta"><span class="pi-time">12:31:58</span><span class="star edit">✎</span><span class="star">★</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="cand a">
+      <div class="cand-label"><b>A · 紧凑单行</b></div>
+      <div class="panel">
+        <div class="group-head"><span class="arrow-sm">▾</span><span class="g-name">告警规则</span><span class="badge">3</span><span class="gh-actions"><span class="star edit">✎</span><span class="star edit">✕</span></span></div>
+        <div class="ph-item pinned">
+          <div class="pi-line"><span class="alias">温度上报</span><span class="pi-time">12:33:05</span><span class="spacer"></span><span class="badge">Q0</span><span class="star edit">✎</span><span class="star on">★</span></div>
+        </div>
+        <div class="ph-item">
+          <div class="pi-line"><span class="alias">客厅空调控制</span><span class="pi-time">12:30:11</span><span class="spacer"></span><span class="badge">Q1</span><span class="star edit">✎</span><span class="star">★</span></div>
+        </div>
+        <div class="ph-item">
+          <div class="pi-line"><span class="topic">sensor/dev1/temp</span><span class="pi-time">12:31:58</span><span class="spacer"></span><span class="badge">Q1</span><span class="badge retain">R</span><span class="star edit">✎</span><span class="star">★</span></div>
+          <div class="pi-payload">{"temp":22.5,"humi":48}</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="cand b">
+      <div class="cand-label"><b>B · 中点分隔</b></div>
+      <div class="panel">
+        <div class="group-head"><span class="arrow-sm">▾</span><span class="g-name">告警规则</span><span class="badge">3</span><span class="gh-actions"><span class="star edit">✎</span><span class="star edit">✕</span></span></div>
+        <div class="ph-item pinned">
+          <div class="pi-line"><span class="alias">温度上报</span><span class="dot">·</span><span class="pi-time">12:33:05</span><span class="spacer"></span><span class="badge">Q0</span><span class="star edit">✎</span><span class="star on">★</span></div>
+        </div>
+        <div class="ph-item">
+          <div class="pi-line"><span class="alias">客厅空调控制</span><span class="dot">·</span><span class="pi-time">12:30:11</span><span class="spacer"></span><span class="badge">Q1</span><span class="star edit">✎</span><span class="star">★</span></div>
+        </div>
+        <div class="ph-item">
+          <div class="pi-line"><span class="topic">sensor/dev1/temp</span><span class="dot">·</span><span class="pi-time">12:31:58</span><span class="spacer"></span><span class="badge">Q1</span><span class="badge retain">R</span><span class="star edit">✎</span><span class="star">★</span></div>
+          <div class="pi-payload">{"temp":22.5,"humi":48}</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="cand c">
+      <div class="cand-label"><b>C · 品牌组名</b></div>
+      <div class="panel">
+        <div class="group-head"><span class="arrow-sm">▾</span><span class="g-name">告警规则</span><span class="badge">3</span><span class="gh-actions"><span class="star edit">✎</span><span class="star edit">✕</span></span></div>
+        <div class="ph-item pinned">
+          <div class="pi-line"><span class="alias">温度上报</span><span class="pi-time">12:33:05</span><span class="spacer"></span><span class="badge">Q0</span><span class="star edit">✎</span><span class="star on">★</span></div>
+        </div>
+        <div class="ph-item">
+          <div class="pi-line"><span class="alias">客厅空调控制</span><span class="pi-time">12:30:11</span><span class="spacer"></span><span class="badge">Q1</span><span class="star edit">✎</span><span class="star">★</span></div>
+        </div>
+        <div class="ph-item">
+          <div class="pi-line"><span class="topic">sensor/dev1/temp</span><span class="pi-time">12:31:58</span><span class="spacer"></span><span class="badge">Q1</span><span class="badge retain">R</span><span class="star edit">✎</span><span class="star">★</span></div>
+          <div class="pi-payload">{"temp":22.5,"humi":48}</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="cand d">
+      <div class="cand-label"><b>D · 组名色条</b></div>
+      <div class="panel">
+        <div class="group-head"><span class="arrow-sm">▾</span><span class="g-name">告警规则</span><span class="badge">3</span><span class="gh-actions"><span class="star edit">✎</span><span class="star edit">✕</span></span></div>
+        <div class="ph-item pinned">
+          <div class="pi-line"><span class="alias">温度上报</span><span class="pi-time">12:33:05</span><span class="spacer"></span><span class="badge">Q0</span><span class="star edit">✎</span><span class="star on">★</span></div>
+        </div>
+        <div class="ph-item">
+          <div class="pi-line"><span class="alias">客厅空调控制</span><span class="pi-time">12:30:11</span><span class="spacer"></span><span class="badge">Q1</span><span class="star edit">✎</span><span class="star">★</span></div>
+        </div>
+        <div class="ph-item">
+          <div class="pi-line"><span class="topic">sensor/dev1/temp</span><span class="pi-time">12:31:58</span><span class="spacer"></span><span class="badge">Q1</span><span class="badge retain">R</span><span class="star edit">✎</span><span class="star">★</span></div>
+          <div class="pi-payload">{"temp":22.5,"humi":48}</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

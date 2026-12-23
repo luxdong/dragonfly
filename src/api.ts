@@ -13,6 +13,7 @@ import type {
   MessageBatchEvent,
   MessageRecord,
   MessageSearchPage,
+  PublishGroup,
   PublishRecord,
   RuleInfo,
   RuleSaveInput,
@@ -101,6 +102,15 @@ export const api = {
   /** 设置发布记录别名备注（空串 = 清除） */
   publishHistoryRename: (id: number, alias: string) => invoke<void>('publish_history_rename', { id, alias }),
   publishHistoryClear: (connectionId: string) => invoke<void>('publish_history_clear', { connectionId }),
+
+  publishGroupList: (connectionId: string) => invoke<PublishGroup[]>('publish_group_list', { connectionId }),
+  publishGroupCreate: (connectionId: string, name: string) =>
+    invoke<PublishGroup>('publish_group_create', { connectionId, name }),
+  publishGroupRename: (id: number, name: string) => invoke<void>('publish_group_rename', { id, name }),
+  publishGroupDelete: (id: number) => invoke<void>('publish_group_delete', { id }),
+  /** 拖拽归组：拖入分组 = 收藏 + 归组；拖回「收藏」= 仅收藏（groupId 传 null） */
+  publishHistoryMoveToGroup: (id: number, groupId: number | null) =>
+    invoke<void>('publish_history_move_to_group', { id, groupId }),
 
   settingsGet: () => invoke<AppSettings>('settings_get'),
   settingsSet: (patch: Partial<AppSettings>) => invoke<AppSettings>('settings_set', { patch }),

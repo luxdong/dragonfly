@@ -85,7 +85,7 @@ cargo run --example db_dump   # 只读打印本地数据库版本与表结构
 ## 数据库与迁移
 
 - 数据目录：`%APPDATA%/com.dragonfly.desktop/dragonfly.db`（WAL；首启动自动从旧 `com.mqttxx.desktop/mqttxx.db` 迁移）。
-- 当前 `user_version = 10`。表：`connections`、`subscriptions`、`messages`、`settings`、`publish_history`、`env_vars`、`rules`、`rule_runs`（v9 加 `publish_history.alias` + `env_vars`，v10 加 `messages.origin` + 规则两表）。
+- 当前 `user_version = 11`。表：`connections`、`subscriptions`、`messages`、`settings`、`publish_history`、`publish_groups`、`env_vars`、`rules`、`rule_runs`（v9 加 `publish_history.alias` + `env_vars`，v10 加 `messages.origin` + 规则两表，v11 加 `publish_history.group_id` + `publish_groups` 收藏分组表）。
 - **新增字段/表的完整步骤**（缺一不可）：
   1. 更新 `SCHEMA_LATEST`（新库直接建到最新结构）
   2. 新增 `MIGRATE_VN` 语句
