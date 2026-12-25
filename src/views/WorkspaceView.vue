@@ -189,9 +189,9 @@ function toggleConnect() {
         </div>
         <div class="msg-area">
           <MessageList />
+          <PublishBar />
         </div>
       </div>
-      <PublishBar />
 
       <!-- 放大编辑弹窗：与底部发布栏共享同一份草稿 -->
       <Dialog v-model="connStore.pubExpanded" :title="t('pub.title')" :width="760">
@@ -313,7 +313,8 @@ function toggleConnect() {
   min-height: 0;
   display: flex;
   gap: 0;
-  padding: 0 0 0 14px;
+  /* 底部/右侧留白：左栏与消息列（含发布栏）贯通到底并保持页边距 */
+  padding: 0 14px 14px;
 }
 .left-col {
   flex-shrink: 0;

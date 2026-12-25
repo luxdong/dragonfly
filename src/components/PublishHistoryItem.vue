@@ -19,6 +19,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   apply: []
   edit: []
+  /** 编辑收藏内容（topic/payload），仅收藏记录触发 */
+  editContent: []
   save: [value: string]
   cancel: []
   togglePinned: []
@@ -87,6 +89,7 @@ function fmtTime(ts: number) {
         <span class="badge">Q{{ rec.qos }}</span>
         <span v-if="rec.retain" class="badge retain">R</span>
       </template>
+      <button v-if="rec.pinned" class="star edit" :title="t('ph.editContent')" @click.stop="emit('editContent')">📝</button>
       <button class="star edit" :title="t('ph.rename')" @click.stop="emit('edit')">✎</button>
       <button class="star" :class="{ on: rec.pinned }" title="★" @click.stop="emit('togglePinned')">★</button>
     </div>

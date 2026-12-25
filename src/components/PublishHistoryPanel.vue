@@ -5,6 +5,9 @@ import { useAppStore } from '../stores/app'
 import { useConnStore } from '../stores/connections'
 import type { PublishGroup, PublishRecord } from '../types'
 import PublishHistoryItem from './PublishHistoryItem.vue'
+import Dialog from './ui/Dialog.vue'
+import JsonTextarea from './JsonTextarea.vue'
+import DynamicValueMenu from './DynamicValueMenu.vue'
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -177,6 +180,13 @@ async function deleteGroup(g: PublishGroup) {
   }
 }
 
+/** 整组复制：新建「原名 副本」分组，组内收藏各复制一份（新组追加在分组列表末尾） */
+async function copyGroup(g: PublishGroup) {
+  const id = connStore.activeId
+  if (!id) return
+  await connStore.copyPublishGroup(id, g, `${g.name} ${t('ph.copySuffix')}`)
+}
+
 // ---- 拖拽归组（HTML5 DnD）：任意记录拖到分组头 = 收藏 + 归组，拖到「收藏」标题 = 仅收藏 ----
 const draggingId = ref(0)
 /** 悬停中的落点：0 = 收藏段，>0 = 分组 id，null = 无 */
@@ -216,6 +226,43 @@ async function onDrop(e: DragEvent, groupId: number) {
     appStore.toast(String(err), 'error')
   }
 }
+
+// ---- 编辑收藏内容（topic/payload）：弹窗修订，保存后原地更新记录（QoS/Retain 沿用原值） ----
+const editVisible = ref(false)
+const editRec = ref<PublishRecord | null>(null)
+const editTopic = ref('')
+const editPayload = ref('')
+const peTa = ref<InstanceType<typeof JsonTextarea> | null>(null)
+const peInsertBtn = ref<HTMLButtonElement | null>(null)
+const peDvMenu = ref<InstanceType<typeof DynamicValueMenu> | null>(null)
+
+function startContentEdit(r: PublishRecord) {
+  editRec.value = r
+  editTopic.value = r.topic
+  editPayload.value = r.payload
+  editVisible.value = true
+}
+
+async function saveContentEdit() {
+  const rec = editRec.value
+  if (!rec) return
+  const topic = editTopic.value.trim()
+  if (!topic) {
+    appStore.toast('topic is required', 'error')
+    return
+  }
+  // 与 publish 入口同一约束：MQTT 规范禁止 PUBLISH 携带通配符（MQTT-3.3.2-2）
+  if (topic.includes('+') || topic.includes('#')) {
+    appStore.toast("publish topic must not contain wildcard characters ('+' or '#')", 'error')
+    return
+  }
+  try {
+    await connStore.editPublishHistory(rec, topic, editPayload.value)
+    editVisible.value = false
+  } catch (e) {
+    appStore.toast(String(e), 'error')
+  }
+}
 </script>
 
 <template>
@@ -252,6 +299,7 @@ async function onDrop(e: DragEvent, groupId: number) {
               variant="fav"
               @apply="apply(r)"
               @edit="startEdit(r)"
+              @edit-content="startContentEdit(r)"
               @save="(v) => saveEdit(r, v)"
               @cancel="cancelEdit"
               @toggle-pinned="togglePinned(r)"
@@ -286,6 +334,7 @@ async function onDrop(e: DragEvent, groupId: number) {
               <template v-else>
                 <span class="g-name" :title="gs.group.name">{{ gs.group.name }}</span>
                 <span class="badge">{{ gs.items.length }}</span>
+                <button class="star edit" :title="t('ph.groupCopy')" @click.stop="copyGroup(gs.group)">📋</button>
                 <button class="star edit" :title="t('ph.groupRename')" @click.stop="startGroupEdit(gs.group)">✎</button>
                 <button class="star edit" :title="t('ph.groupDelete')" @click.stop="deleteGroup(gs.group)">✕</button>
               </template>
@@ -300,6 +349,7 @@ async function onDrop(e: DragEvent, groupId: number) {
                 variant="fav"
                 @apply="apply(r)"
                 @edit="startEdit(r)"
+                @edit-content="startContentEdit(r)"
                 @save="(v) => saveEdit(r, v)"
                 @cancel="cancelEdit"
                 @toggle-pinned="togglePinned(r)"
@@ -339,6 +389,28 @@ async function onDrop(e: DragEvent, groupId: number) {
         <div v-else class="ph-empty">{{ t('ph.empty') }}</div>
       </div>
     </div>
+
+    <!-- 编辑收藏内容：topic/payload 手工修订（QoS/Retain 沿用原值，不在此处修改） -->
+    <Dialog v-model="editVisible" :title="t('ph.editContent')" :width="640">
+      <div class="pe-body">
+        <div class="pe-meta">
+          <span class="badge">Q{{ editRec?.qos }}</span>
+          <span v-if="editRec?.retain" class="badge">R</span>
+          <span class="pe-hint">{{ t('ph.editHint') }}</span>
+        </div>
+        <input v-model="editTopic" class="field-input pe-topic" :placeholder="t('pub.topicPlaceholder')" />
+        <JsonTextarea ref="peTa" v-model="editPayload" class="pe-payload" :placeholder="t('pub.payloadPlaceholder')" />
+        <DynamicValueMenu ref="peDvMenu" @insert="(s: string) => peTa?.insertAtCursor(s)" />
+      </div>
+      <template #footer>
+        <button ref="peInsertBtn" class="btn btn-sm" :title="t('pub.insert')" @click="peDvMenu?.toggle(peInsertBtn)">
+          {{ t('pub.insert') }} ▾
+        </button>
+        <span class="pe-foot-spacer" />
+        <button class="btn" @click="editVisible = false">{{ t('common.cancel') }}</button>
+        <button class="btn btn-primary" :disabled="!editRec" @click="saveContentEdit">{{ t('common.save') }}</button>
+      </template>
+    </Dialog>
   </div>
 </template>
 
@@ -489,5 +561,29 @@ async function onDrop(e: DragEvent, groupId: number) {
   color: var(--text-faint);
   font-size: 12px;
   padding: 20px 0;
+}
+/* 编辑收藏内容弹窗 */
+.pe-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.pe-hint {
+  font-size: 11px;
+  color: var(--text-faint);
+}
+.pe-topic {
+  margin-bottom: 10px;
+  font-family: var(--mono);
+}
+.pe-payload {
+  height: min(40vh, 320px);
+}
+.pe-foot-spacer {
+  flex: 1;
+}
+.badge.retain {
+  color: var(--warning);
 }
 </style>

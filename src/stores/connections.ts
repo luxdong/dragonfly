@@ -629,6 +629,12 @@ export const useConnStore = defineStore('connections', {
       await api.publishHistoryRename(record.id, v)
       record.alias = v
     },
+    /** 编辑发布记录内容（收藏的 topic/payload 手工修订；原地改对象，分组/搜索视图自动跟随） */
+    async editPublishHistory(record: PublishRecord, topic: string, payload: string) {
+      await api.publishHistoryEdit(record.id, topic, payload)
+      record.topic = topic
+      record.payload = payload
+    },
     async clearPublishHistory(id: string) {
       await api.publishHistoryClear(id)
       const arr = this.publishHistory[id]
@@ -666,6 +672,19 @@ export const useConnStore = defineStore('connections', {
       if (arr) this.publishGroups[id] = arr.filter((g) => g.id !== group.id)
       for (const r of this.publishHistory[id] ?? []) {
         if (r.groupId === group.id) r.groupId = 0
+      }
+    },
+    /** 整组复制：以 newName 新建分组，源组收藏各复制一份（分组表追加，记录整组重拉） */
+    async copyPublishGroup(id: string, group: PublishGroup, newName: string): Promise<PublishGroup | null> {
+      try {
+        const g = await api.publishGroupCopy(group.id, newName.trim())
+        const arr = this.publishGroups[id] ?? (this.publishGroups[id] = [])
+        arr.push(g)
+        await this.loadPublishHistory(id)
+        return g
+      } catch (e) {
+        useAppStore().toast(String(e), 'error')
+        return null
       }
     },
     /** 拖拽归组：拖入分组 = 收藏 + 归组，拖回「收藏」= 仅收藏（groupId 传 null；原地改对象） */

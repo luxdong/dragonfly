@@ -1073,6 +1073,20 @@ pub fn rename_publish_history(conn: &Connection, id: i64, alias: &str) -> Result
     Ok(())
 }
 
+/// 编辑发布记录内容（收藏的 topic/payload 可手工修订；ts 保持原值 = 最近发布时间不变）
+pub fn update_publish_history_content(
+    conn: &Connection,
+    id: i64,
+    topic: &str,
+    payload: &str,
+) -> Result<(), rusqlite::Error> {
+    conn.execute(
+        "UPDATE publish_history SET topic = ?2, payload = ?3 WHERE id = ?1",
+        params![id, topic, payload],
+    )?;
+    Ok(())
+}
+
 pub fn list_publish_history(
     conn: &Connection,
     connection_id: &str,
@@ -1136,6 +1150,24 @@ pub fn delete_publish_group(conn: &Connection, id: i64) -> Result<(), rusqlite::
     conn.execute("UPDATE publish_history SET group_id = 0 WHERE group_id = ?1", params![id])?;
     conn.execute("DELETE FROM publish_groups WHERE id = ?1", params![id])?;
     Ok(())
+}
+
+/// 整组复制：新建分组（新名由调用方传入）并把源组内所有收藏各复制一份挂到新组——
+/// 内容/别名/QoS/Retain 原样，ts 取当前时间，pinned 保持 1；源组不受影响
+pub fn copy_publish_group(
+    conn: &Connection,
+    source_group_id: i64,
+    connection_id: &str,
+    name: &str,
+) -> Result<PublishGroup, rusqlite::Error> {
+    let new_group = create_publish_group(conn, connection_id, name)?;
+    conn.execute(
+        "INSERT INTO publish_history (connection_id, topic, qos, retain, payload, ts, pinned, alias, group_id) \
+         SELECT connection_id, topic, qos, retain, payload, ?3, 1, alias, ?2 \
+         FROM publish_history WHERE group_id = ?1",
+        params![source_group_id, new_group.id, now_ms()],
+    )?;
+    Ok(new_group)
 }
 
 /// 归组即收藏：group_id = Some(组 id) 归入指定分组，None 拖回「收藏」（未分组）；
@@ -1551,6 +1583,28 @@ mod tests {
     }
 
     #[test]
+    fn publish_history_edit_content() {
+        let conn = memory_db();
+        insert_publish_history(&conn, "c1", "a/b", 1, true, "hello").unwrap();
+        let rec = &list_publish_history(&conn, "c1", 10).unwrap()[0];
+        // 手工修订 topic/payload；qos/retain/别名不变
+        rename_publish_history(&conn, rec.id, "模板").unwrap();
+        update_publish_history_content(&conn, rec.id, "dev/1/cmd", r#"{"on":true}"#).unwrap();
+        let recs = list_publish_history(&conn, "c1", 10).unwrap();
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].topic, "dev/1/cmd");
+        assert_eq!(recs[0].payload, r#"{"on":true}"#);
+        assert_eq!(recs[0].qos, 1);
+        assert!(recs[0].retain);
+        assert_eq!(recs[0].alias, "模板");
+        // 编辑后行内容已变：原内容再发布判重不再命中，产生新行；编辑后内容再发布则命中编辑行
+        insert_publish_history(&conn, "c1", "a/b", 1, true, "hello").unwrap();
+        assert_eq!(list_publish_history(&conn, "c1", 10).unwrap().len(), 2);
+        insert_publish_history(&conn, "c1", "dev/1/cmd", 1, true, r#"{"on":true}"#).unwrap();
+        assert_eq!(list_publish_history(&conn, "c1", 10).unwrap().len(), 2);
+    }
+
+    #[test]
     fn migrate_v8_to_v9_adds_alias_and_env_vars() {
         let conn = Connection::open_in_memory().unwrap();
         register_topic_match(&conn).unwrap();
@@ -1666,6 +1720,41 @@ mod tests {
         let recs = list_publish_history(&conn, "c1", 10).unwrap();
         assert!(recs[0].pinned);
         assert_eq!(recs[0].group_id, 0);
+    }
+
+    #[test]
+    fn publish_group_copy_roundtrip() {
+        let conn = memory_db();
+        insert_publish_history(&conn, "c1", "a/1", 0, false, "p1").unwrap();
+        insert_publish_history(&conn, "c1", "a/2", 1, true, "p2").unwrap();
+        let recs = list_publish_history(&conn, "c1", 10).unwrap();
+        let g = create_publish_group(&conn, "c1", "告警").unwrap();
+        set_publish_history_group(&conn, recs[0].id, Some(g.id)).unwrap();
+        set_publish_history_group(&conn, recs[1].id, Some(g.id)).unwrap();
+        rename_publish_history(&conn, recs[1].id, "备注").unwrap();
+        // 整组复制：副本组 2 条记录，内容/别名/QoS/Retain 原样、pinned 保持、新 id
+        let g2 = copy_publish_group(&conn, g.id, "c1", "告警 副本").unwrap();
+        assert_ne!(g2.id, g.id);
+        assert_eq!(g2.name, "告警 副本");
+        let all = list_publish_history(&conn, "c1", 10).unwrap();
+        assert_eq!(all.len(), 4);
+        let src: Vec<_> = all.iter().filter(|r| r.group_id == g.id).collect();
+        let dst: Vec<_> = all.iter().filter(|r| r.group_id == g2.id).collect();
+        assert_eq!(src.len(), 2);
+        assert_eq!(dst.len(), 2);
+        for d in &dst {
+            assert!(d.pinned);
+            let s = src
+                .iter()
+                .find(|s| s.topic == d.topic && s.payload == d.payload)
+                .expect("副本应能在源组找到同内容记录");
+            assert_eq!(s.alias, d.alias);
+            assert_eq!(s.qos, d.qos);
+            assert_eq!(s.retain, d.retain);
+            assert_ne!(s.id, d.id);
+        }
+        // 源组不受影响；分组表两条
+        assert_eq!(list_publish_groups(&conn, "c1").unwrap().len(), 2);
     }
 
     fn rule_input(name: &str) -> RuleInput {

@@ -205,6 +205,20 @@ pub fn publish_history_rename(db: State<Db>, id: i64, alias: String) -> Result<(
     db::rename_publish_history(&lock_db(&db), id, alias).map_err(|e| e.to_string())
 }
 
+/// 编辑发布记录内容（收藏的 topic/payload 手工修订；校验与 publish 一致：topic 非空且禁通配符）
+#[tauri::command]
+pub fn publish_history_edit(db: State<Db>, id: i64, topic: String, payload: String) -> Result<(), String> {
+    let topic = topic.trim();
+    if topic.is_empty() {
+        return Err("topic is required".into());
+    }
+    // MQTT 规范禁止 PUBLISH 携带通配符（MQTT-3.3.2-2），编辑入口与发布入口保持同一约束
+    if topic.contains('+') || topic.contains('#') {
+        return Err("publish topic must not contain wildcard characters ('+' or '#')".into());
+    }
+    db::update_publish_history_content(&lock_db(&db), id, topic, &payload).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub fn publish_history_clear(db: State<Db>, connection_id: String) -> Result<(), String> {
     db::clear_publish_history(&lock_db(&db), &connection_id).map_err(|e| e.to_string())
@@ -246,6 +260,17 @@ pub fn publish_group_rename(db: State<Db>, id: i64, name: String) -> Result<(), 
 #[tauri::command]
 pub fn publish_group_delete(db: State<Db>, id: i64) -> Result<(), String> {
     db::delete_publish_group(&lock_db(&db), id).map_err(|e| e.to_string())
+}
+
+/// 整组复制：以新名新建分组，源组内所有收藏各复制一份挂到新组
+#[tauri::command]
+pub fn publish_group_copy(db: State<Db>, id: i64, name: String) -> Result<PublishGroup, String> {
+    let name = validate_group_name(&name)?;
+    let conn = lock_db(&db);
+    let connection_id: String = conn
+        .query_row("SELECT connection_id FROM publish_groups WHERE id = ?1", [id], |r| r.get(0))
+        .map_err(|_| "publish group not found".to_string())?;
+    db::copy_publish_group(&conn, id, &connection_id, &name).map_err(|e| e.to_string())
 }
 
 /// 拖拽归组：拖入分组 = 收藏 + 归组；拖回「收藏」= 仅收藏（groupId 传 null）

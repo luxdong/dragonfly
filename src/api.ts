@@ -101,6 +101,9 @@ export const api = {
     invoke<void>('publish_history_set_pinned', { id, pinned }),
   /** 设置发布记录别名备注（空串 = 清除） */
   publishHistoryRename: (id: number, alias: string) => invoke<void>('publish_history_rename', { id, alias }),
+  /** 编辑发布记录内容（收藏的 topic/payload 手工修订；后端校验 topic 非空且禁通配符） */
+  publishHistoryEdit: (id: number, topic: string, payload: string) =>
+    invoke<void>('publish_history_edit', { id, topic, payload }),
   publishHistoryClear: (connectionId: string) => invoke<void>('publish_history_clear', { connectionId }),
 
   publishGroupList: (connectionId: string) => invoke<PublishGroup[]>('publish_group_list', { connectionId }),
@@ -108,6 +111,8 @@ export const api = {
     invoke<PublishGroup>('publish_group_create', { connectionId, name }),
   publishGroupRename: (id: number, name: string) => invoke<void>('publish_group_rename', { id, name }),
   publishGroupDelete: (id: number) => invoke<void>('publish_group_delete', { id }),
+  /** 整组复制：以新名新建分组，源组内所有收藏各复制一份挂到新组 */
+  publishGroupCopy: (id: number, name: string) => invoke<PublishGroup>('publish_group_copy', { id, name }),
   /** 拖拽归组：拖入分组 = 收藏 + 归组；拖回「收藏」= 仅收藏（groupId 传 null） */
   publishHistoryMoveToGroup: (id: number, groupId: number | null) =>
     invoke<void>('publish_history_move_to_group', { id, groupId }),

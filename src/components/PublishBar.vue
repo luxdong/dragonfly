@@ -130,7 +130,8 @@ async function send() {
 .pub {
   position: relative;
   flex-shrink: 0;
-  margin: 10px 14px 14px;
+  /* 位于消息列内（MessageList 下方），与消息列表同宽 */
+  margin: 0;
   padding: 10px 12px;
   display: flex;
   flex-direction: column;
